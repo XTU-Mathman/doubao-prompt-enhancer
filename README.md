@@ -72,7 +72,7 @@ flowchart TD
 
 ```powershell
 # 1. 克隆仓库并进入目录
-git clone <your-repo-url>
+git clone https://github.com/XTU-Mathman/doubao-prompt-enhancer.git
 cd doubao-prompt-enhancer
 
 # 2. 安装依赖
