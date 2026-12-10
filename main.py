@@ -1,13 +1,17 @@
 """
-豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）
-阶段三：系统托盘驻留 + 无感 Toast 悬浮提示 + 多线程安全协调
+豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.0
+端云协同双引擎：
+- L1 主引擎：云端极速小模型（OpenAI 兼容接口）做语义级改写
+- L2 兜底引擎：本地规则（templates.py），未配置 Key / 超时 / 失败 / 熔断时自动降级
+- 前台窗口检测：可选仅在豆包窗口激活时响应热键
 
-架构说明：
-- 主线程：运行 ToastManager（隐藏 tkinter 主循环），负责安全渲染不抢焦点的悬浮提示
-- 托盘线程：运行 pystray 系统托盘图标与右键菜单（状态显示 / 暂停恢复 / 退出）
-- 热键回调线程：监听全局 Alt+Q，在独立工作线程中完成剪贴板抓取、意图路由、回填覆盖与恢复
+线程架构：
+- 主线程：隐藏 tkinter 事件循环（ToastManager），安全渲染不抢焦点的悬浮提示
+- 托盘线程：pystray 系统托盘
+- 工作线程：热键触发后完成 剪贴板抓取 -> 改写 -> 回填 -> 恢复
 """
 
+import os
 import threading
 import time
 from typing import Optional
@@ -16,15 +20,18 @@ import keyboard
 import pystray
 import pyperclip
 
+from config import get_config_path, load_config
+from llm_rewriter import LLMRewriter
 from templates import build_enhanced_prompt, should_enhance
 from ui_feedback import ToastManager, create_tray_icon_image
+from window_guard import is_target_window_active
 
 # 快捷键配置
 HOTKEY = "alt+q"
 
 
 class DoubaoEnhancerApp:
-    """插件主控应用，统一协调热键监听、托盘菜单与 Toast 提示。"""
+    """插件主控应用，统一协调热键监听、托盘菜单、改写引擎与 Toast 提示。"""
 
     def __init__(self) -> None:
         self.enabled: bool = True
@@ -32,6 +39,9 @@ class DoubaoEnhancerApp:
         self._toast = ToastManager(display_ms=1500)
         self._tray_icon: Optional[pystray.Icon] = None
         self._hotkey_registered: bool = False
+        self._config = load_config()
+        self._llm = LLMRewriter(self._config)
+        self._last_output: str = ""  # 上一次回填内容，防止对 AI 改写结果重复增强
 
     # ------------------------------------------------------------------
     # 核心提示词增强链路
@@ -55,7 +65,7 @@ class DoubaoEnhancerApp:
             except Exception as exc:
                 print(f"[警告] 读取原剪贴板失败（可能包含图片或文件），将跳过恢复: {exc}")
 
-            # 2. 等待并释放修饰键，避免后续模拟 Ctrl+A/C 时出现 Alt+Ctrl 组合键冲突
+            # 2. 等待并释放修饰键，避免 Alt+Ctrl 组合键冲突
             time.sleep(0.12)
             keyboard.release("alt")
             keyboard.release("q")
@@ -64,7 +74,6 @@ class DoubaoEnhancerApp:
             # 3. 清空剪贴板，模拟全选 + 复制抓取输入框文本
             pyperclip.copy("")
             time.sleep(0.05)
-
             keyboard.send("ctrl+a")
             time.sleep(0.08)
             keyboard.send("ctrl+c")
@@ -77,23 +86,42 @@ class DoubaoEnhancerApp:
             if not allowed:
                 print(f"[跳过] {reason}")
                 return
+            if self._last_output and raw_text.strip() == self._last_output.strip():
+                print("[跳过] 内容为上一次增强结果，防止重复增强")
+                return
 
-            # 5. 多形态意图路由 + 动态上下文融入
+            # 5. 本地意图识别（同时作为 AI 的辅助提示与降级兜底）
             cleaned_text = raw_text.strip()
-            enhanced_text, scene_id, scene_name, tags = build_enhanced_prompt(cleaned_text)
+            local_text, scene_id, scene_name, tags = build_enhanced_prompt(cleaned_text)
+            enhanced_text = local_text
+            engine = "本地规则"
+            cost_info = ""
 
-            # 6. 写入剪贴板并模拟粘贴覆盖
+            # 5.1 优先云端 AI 语义改写，失败/超时/熔断时自动降级到本地规则
+            if self._llm.configured:
+                self._toast.show("⏳ 正在智能优化提示词...")
+                started = time.time()
+                try:
+                    enhanced_text = self._llm.rewrite(cleaned_text, scene_name, tags)
+                    engine = "AI 改写"
+                    cost_info = f" ({time.time() - started:.1f}s)"
+                except Exception as exc:
+                    engine = "本地规则（AI 降级）"
+                    print(f"[降级] 云端改写失败，已切换本地规则: {exc}")
+
+            # 6. 写入剪贴板并模拟粘贴覆盖（输入框文本仍处于全选状态）
             pyperclip.copy(enhanced_text)
             time.sleep(0.08)
             keyboard.send("ctrl+v")
 
-            # 7. 触发右上角无感 Toast 悬浮提示（绝不抢占豆包焦点）
-            self._toast.show(f"✨ 已识别为【{scene_name}】，提示词增强完成！")
+            # 7. 无感 Toast 提示（不抢占豆包焦点）
+            self._last_output = enhanced_text
+            self._toast.show(f"✨ {engine}{cost_info} 完成 · 场景【{scene_name}】")
 
             tag_info = f" | 标签：{','.join(tags)}" if tags else ""
             preview = cleaned_text.replace("\n", " ")[:28]
             print(
-                f"[成功] 场景：【{scene_name}】({scene_id}){tag_info} | "
+                f"[成功] 引擎：{engine}{cost_info} | 场景：【{scene_name}】({scene_id}){tag_info} | "
                 f"原句：{preview}{'...' if len(cleaned_text) > 28 else ''}"
             )
 
@@ -113,6 +141,11 @@ class DoubaoEnhancerApp:
     def _on_hotkey_triggered(self) -> None:
         if not self.enabled:
             return
+        # 仅目标窗口激活时响应（需在 config.json 中开启 only_doubao_window）
+        if self._config.get("only_doubao_window") and not is_target_window_active(
+            self._config.get("window_title_keywords", ["豆包", "Doubao"])
+        ):
+            return
         threading.Thread(target=self._enhance_prompt, daemon=True).start()
 
     # ------------------------------------------------------------------
@@ -123,8 +156,19 @@ class DoubaoEnhancerApp:
             return f"豆包意图增强器 - 运行中 ({HOTKEY.upper()})"
         return "豆包意图增强器 - 已暂停"
 
+    def _get_engine_label(self, _item=None) -> str:
+        if self._llm.configured:
+            return f"引擎：AI 改写（{self._config.get('model')}）+ 本地兜底"
+        return "引擎：本地规则（未配置 api_key）"
+
     def _get_toggle_label(self, _item=None) -> str:
         return "暂停快捷键" if self.enabled else "恢复快捷键"
+
+    def _open_config(self, _icon=None, _item=None) -> None:
+        try:
+            os.startfile(get_config_path())
+        except Exception as exc:
+            print(f"[警告] 无法打开配置文件: {exc}")
 
     def _toggle_enabled(self, icon: pystray.Icon, _item) -> None:
         self.enabled = not self.enabled
@@ -163,7 +207,9 @@ class DoubaoEnhancerApp:
     def _start_tray(self) -> None:
         menu = pystray.Menu(
             pystray.MenuItem(self._get_status_label, None, enabled=False),
+            pystray.MenuItem(self._get_engine_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("打开配置文件（填写 API Key）", self._open_config),
             pystray.MenuItem(self._get_toggle_label, self._toggle_enabled),
             pystray.MenuItem("退出程序", self._exit_app),
         )
@@ -173,7 +219,6 @@ class DoubaoEnhancerApp:
             title="豆包意图增强器 (Alt+Q)",
             menu=menu,
         )
-        # 在独立线程中运行托盘图标，不阻塞主线程的 tkinter 事件循环
         self._tray_icon.run_detached()
 
     # ------------------------------------------------------------------
@@ -181,19 +226,17 @@ class DoubaoEnhancerApp:
     # ------------------------------------------------------------------
     def run(self) -> None:
         print("=" * 64)
-        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - 阶段三")
+        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.0")
         print("=" * 64)
-        print(f"[启动] 全局快捷键：{HOTKEY.upper()} | 系统托盘图标已就绪（任务栏右下角）")
-        print("[提示] 右键点击托盘图标可暂停/恢复或安全退出程序。\n")
+        print(f"[引擎] {self._get_engine_label()}")
+        print(f"[启动] 全局快捷键：{HOTKEY.upper()} | 系统托盘图标已就绪")
+        print(f"[配置] {get_config_path()}\n")
 
         self._register_hotkey()
         self._start_tray()
-
-        # 启动后展示一条轻量就绪提示
-        self._toast.show(f"✨ 豆包意图增强器已启动 ({HOTKEY.upper()})")
+        self._toast.show(f"✨ 豆包意图增强器 v2.0 已启动 ({HOTKEY.upper()})")
 
         try:
-            # 主线程运行 tkinter 事件循环，安全处理所有 Toast 弹窗
             self._toast.run()
         except KeyboardInterrupt:
             print("\n[退出] 收到终端中断信号，正在清理...")
@@ -208,8 +251,7 @@ class DoubaoEnhancerApp:
 
 
 def main() -> None:
-    app = DoubaoEnhancerApp()
-    app.run()
+    DoubaoEnhancerApp().run()
 
 
 if __name__ == "__main__":

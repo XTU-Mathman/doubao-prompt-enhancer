@@ -120,6 +120,9 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole `
 doubao-prompt-enhancer/
 ├── main.py             # 主控入口：热键监听、剪贴板保护链路、pystray 托盘与多线程协调
 ├── templates.py        # 本地核心引擎：边界校验、12 细分场景路由、动态槽位抽取与多形态组装
+├── llm_rewriter.py     # v2.0 云端改写引擎：OpenAI 兼容接口 + 熔断器
+├── config.py           # v2.0 配置加载（config.json / 环境变量，首次运行自动生成模板）
+├── window_guard.py     # v2.0 前台窗口检测（仅豆包窗口激活时响应）
 ├── ui_feedback.py      # 视觉交互层：Pillow 动态托盘图标绘制 + 无焦点圆角 Toast 管理器
 ├── requirements.txt    # Python 依赖清单
 ├── build.ps1           # PyInstaller 单文件打包脚本
@@ -129,12 +132,33 @@ doubao-prompt-enhancer/
 
 ---
 
-## 六、 后续演进规划（Roadmap）
+## 六、 v2.0 端云协同双引擎
 
-* **v1.0（已完成）**：纯本地零 API 伴生插件，实现 12 细分场景多形态路由、动态上下文融合、系统托盘驻留与无焦点 Toast 提示。
-* **v2.0（端云协同双引擎）**：
-  * 引入极速轻量级非思考模型（优先对接**火山方舟豆包 Lite / OpenAI 兼容接口**）作为 L1 主引擎，实现更自然的语义级 Prompt Rewriting；
-  * 保留 v1.0 本地路由作为 L2 兜底引擎，在超时（>3s）或离线场景下自动熔断降级，兼顾语义灵活度与 100% 可用性；
-  * 增加前台窗口进程识别（仅在豆包客户端窗口激活时响应热键，进一步杜绝跨软件误触）。
+* **L1 云端 AI 改写**：调用任意 OpenAI 兼容接口（火山方舟豆包 / DeepSeek / 通义 / 智谱等）的极速非思考小模型，把短句改写成自然、贴合语境的提问，不同问题的回答要求差异明显；本地识别出的场景与对象会作为提示一并传给模型。
+* **L2 本地规则兜底**：未配置 Key、超时、接口报错或熔断期间，自动降级到 v1.0 本地规则，保证始终可用。
+* **熔断器**：连续失败 3 次后冷却 60 秒内直接走本地，避免每次按键都白等超时。
+* **前台窗口检测**：`only_doubao_window` 设为 `true` 时，仅豆包窗口激活才响应热键。
+
+### 配置方法
+首次运行会在程序同目录生成 `config.json`（已被 `.gitignore` 忽略，不会泄露 Key）。也可在托盘菜单点「打开配置文件」。
+
+```json
+{
+  "api_key": "你的 Key",
+  "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+  "model": "你的模型名或接入点 ID",
+  "timeout_sec": 4.0,
+  "only_doubao_window": false
+}
+```
+
+`api_key` 也可用环境变量 `DOUBAO_ENHANCER_API_KEY` 提供。建议选**非思考模式**的小模型以保证 1~2 秒内返回；火山方舟的 `model` 通常需填写你创建的推理接入点 ID（`ep-...`）。
+
+---
+
+## 七、 后续演进规划（Roadmap）
+
+* **v1.0（已完成）**：纯本地零 API 伴生插件。
+* **v2.0（已完成）**：端云协同双引擎、熔断降级、前台窗口检测。
 * **v3.0（豆包生态深度集成）**：
   * 探索结合豆包开放平台的 **MCP（Model Context Protocol）协议** 与**对话内问询卡片（Widget）**，将个人高频场景偏好与增强策略扩展至多端云同步。
