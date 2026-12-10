@@ -64,6 +64,9 @@ flowchart TD
 
 ## 四、 快速开始
 
+### 0. 直接下载使用（推荐）
+到 [Releases 页面](https://github.com/XTU-Mathman/doubao-prompt-enhancer/releases/latest) 下载 `DoubaoPromptEnhancer.exe`，双击运行；首次运行会在同目录生成 `config.json`，填入 API Key 即可启用 AI 改写（不填则使用本地规则）。
+
 ### 1. 环境要求
 * 操作系统：Windows 10 / 11
 * Python 版本：Python 3.9+
