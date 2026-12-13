@@ -1,17 +1,27 @@
 """
-配置加载模块（v2.0）
+配置加载与保存模块（v2.1）
 
 - 配置文件 config.json 与 exe / main.py 放在同一目录，首次运行自动生成模板
-- 支持任意 OpenAI 兼容接口（火山方舟豆包 / DeepSeek / 通义千问 / 智谱 等）
+- 支持任意 OpenAI 兼容接口（阿里云百炼 / 火山方舟豆包 / DeepSeek / 智谱 等）
 - api_key 也可通过环境变量 DOUBAO_ENHANCER_API_KEY 提供（优先级高于文件）
+- 支持热保存与字段规范化校验
 """
 
 import json
 import os
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 CONFIG_FILENAME = "config.json"
+
+# 常见 OpenAI 兼容厂商预设：(显示名称, base_url, 推荐非思考小模型)
+PROVIDER_PRESETS: List[Tuple[str, str, str]] = [
+    ("阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-flash"),
+    ("火山方舟（豆包 Lite）", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-lite-32k-250115"),
+    ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    ("智谱 AI（GLM Flash）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+    ("自定义（OpenAI 兼容）", "", ""),
+]
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "_说明": "填写 api_key 后即启用 AI 改写；留空则自动使用本地规则引擎。base_url 与 model 按所用厂商修改。",
@@ -22,6 +32,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "timeout_sec": 4.0,
     "max_tokens": 400,
     "temperature": 0.7,
+    "hotkey": "alt+q",
+    "undo_hotkey": "alt+z",
     "only_doubao_window": False,
     "window_title_keywords": ["豆包", "Doubao"],
     "breaker_fail_threshold": 3,
@@ -40,10 +52,45 @@ def get_config_path() -> str:
     return os.path.join(get_app_dir(), CONFIG_FILENAME)
 
 
+def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """补齐缺失字段并规范化类型，防止手工误改导致运行异常。"""
+    cfg = dict(DEFAULT_CONFIG)
+    if isinstance(raw, dict):
+        cfg.update(raw)
+
+    cfg["llm_enabled"] = bool(cfg.get("llm_enabled", True))
+    cfg["api_key"] = str(cfg.get("api_key", "")).strip()
+    cfg["base_url"] = str(cfg.get("base_url", DEFAULT_CONFIG["base_url"])).strip()
+    cfg["model"] = str(cfg.get("model", DEFAULT_CONFIG["model"])).strip()
+
+    try:
+        cfg["timeout_sec"] = max(1.0, min(30.0, float(cfg.get("timeout_sec", 4.0))))
+    except (TypeError, ValueError):
+        cfg["timeout_sec"] = 4.0
+
+    hotkey = str(cfg.get("hotkey", "alt+q")).strip().lower()
+    cfg["hotkey"] = hotkey if hotkey else "alt+q"
+
+    undo_hotkey = str(cfg.get("undo_hotkey", "alt+z")).strip().lower()
+    cfg["undo_hotkey"] = undo_hotkey if undo_hotkey else "alt+z"
+
+    cfg["only_doubao_window"] = bool(cfg.get("only_doubao_window", False))
+    kw = cfg.get("window_title_keywords", ["豆包", "Doubao"])
+    if isinstance(kw, str):
+        kw_list = [x.strip() for x in kw.replace("，", ",").split(",") if x.strip()]
+    elif isinstance(kw, list):
+        kw_list = [str(x).strip() for x in kw if str(x).strip()]
+    else:
+        kw_list = ["豆包", "Doubao"]
+    cfg["window_title_keywords"] = kw_list or ["豆包", "Doubao"]
+
+    return cfg
+
+
 def load_config() -> Dict[str, Any]:
     """读取配置；文件缺失则生成模板；字段缺失用默认值补全。"""
     path = get_config_path()
-    config = dict(DEFAULT_CONFIG)
+    raw: Dict[str, Any] = {}
 
     if not os.path.exists(path):
         try:
@@ -55,15 +102,25 @@ def load_config() -> Dict[str, Any]:
     else:
         try:
             with open(path, "r", encoding="utf-8") as f:
-                user_cfg = json.load(f)
-            if isinstance(user_cfg, dict):
-                config.update(user_cfg)
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                raw = loaded
         except (OSError, json.JSONDecodeError) as exc:
             print(f"[警告] 配置文件读取失败，使用默认配置: {exc}")
+
+    config = _normalize_config(raw)
 
     env_key = os.environ.get("DOUBAO_ENHANCER_API_KEY", "").strip()
     if env_key:
         config["api_key"] = env_key
 
-    config["api_key"] = str(config.get("api_key", "")).strip()
     return config
+
+
+def save_config(new_config: Dict[str, Any]) -> Dict[str, Any]:
+    """规范化并写入 config.json，返回生效配置。"""
+    normalized = _normalize_config(new_config)
+    path = get_config_path()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(normalized, f, ensure_ascii=False, indent=2)
+    return normalized

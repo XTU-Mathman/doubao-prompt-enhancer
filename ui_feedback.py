@@ -11,7 +11,7 @@ import ctypes
 import queue
 import sys
 import tkinter as tk
-from typing import Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
@@ -87,7 +87,7 @@ class ToastManager:
 
     def __init__(self, display_ms: int = 1500) -> None:
         self.display_ms = display_ms
-        self._queue: "queue.Queue[Tuple[str, Optional[str]]]" = queue.Queue()
+        self._queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
         self._root = tk.Tk()
         self._root.withdraw()  # 隐藏主窗口
         self._active_toast: Optional[tk.Toplevel] = None
@@ -98,6 +98,11 @@ class ToastManager:
         """从任意线程安全请求弹出一条 Toast 提示。"""
         if self._running:
             self._queue.put(("toast", message))
+
+    def dispatch(self, callback: Callable[[tk.Tk], None]) -> None:
+        """从任意线程安全调度一个回调在 tkinter 主线程中执行（如打开设置窗口）。"""
+        if self._running:
+            self._queue.put(("call", callback))
 
     def stop(self) -> None:
         """从任意线程安全请求退出 tkinter 主循环。"""
@@ -121,6 +126,11 @@ class ToastManager:
                     return
                 if action == "toast" and payload:
                     self._render_toast(payload)
+                elif action == "call" and callable(payload):
+                    try:
+                        payload(self._root)
+                    except Exception as exc:
+                        print(f"[错误] 主线程 UI 回调执行失败: {exc}")
         except queue.Empty:
             pass
 

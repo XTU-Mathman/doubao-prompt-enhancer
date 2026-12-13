@@ -124,7 +124,8 @@ doubao-prompt-enhancer/
 ├── main.py             # 主控入口：热键监听、剪贴板保护链路、pystray 托盘与多线程协调
 ├── templates.py        # 本地核心引擎：边界校验、12 细分场景路由、动态槽位抽取与多形态组装
 ├── llm_rewriter.py     # v2.0 云端改写引擎：OpenAI 兼容接口 + 熔断器
-├── config.py           # v2.0 配置加载（config.json / 环境变量，首次运行自动生成模板）
+├── config.py           # 配置加载、保存与厂商预设（config.json / 环境变量）
+├── settings_window.py  # v2.1 可视化设置中心（厂商预设 / 一键测试连接 / 热重载）
 ├── window_guard.py     # v2.0 前台窗口检测（仅豆包窗口激活时响应）
 ├── ui_feedback.py      # 视觉交互层：Pillow 动态托盘图标绘制 + 无焦点圆角 Toast 管理器
 ├── requirements.txt    # Python 依赖清单
@@ -135,22 +136,26 @@ doubao-prompt-enhancer/
 
 ---
 
-## 六、 v2.0 端云协同双引擎
+## 六、 v2.x 端云协同双引擎与可视化设置
 
-* **L1 云端 AI 改写**：调用任意 OpenAI 兼容接口（火山方舟豆包 / DeepSeek / 通义 / 智谱等）的极速非思考小模型，把短句改写成自然、贴合语境的提问，不同问题的回答要求差异明显；本地识别出的场景与对象会作为提示一并传给模型。
+* **L1 云端 AI 改写**：调用任意 OpenAI 兼容接口（阿里云百炼 / 火山方舟 / DeepSeek / 智谱等）的极速非思考小模型，把短句改写成自然、贴合语境的提问；本地识别出的场景与对象会作为提示一并传给模型。
 * **L2 本地规则兜底**：未配置 Key、超时、接口报错或熔断期间，自动降级到 v1.0 本地规则，保证始终可用。
 * **熔断器**：连续失败 3 次后冷却 60 秒内直接走本地，避免每次按键都白等超时。
-* **前台窗口检测**：`only_doubao_window` 设为 `true` 时，仅豆包窗口激活才响应热键。
+* **可视化设置中心 + 免重启热重载（v2.1）**：右键托盘点击「设置...」即可选择厂商预设、填写 API Key、一键**测试连接**、自定义热键与窗口过滤，点击「保存并生效」立即热重载，无需重启程序。
+* **一键还原原话（v2.1）**：改写不满意时按下 `Alt + Z`（可自定义），立即把输入框无损恢复为上一次的原始短句，并允许重新触发改写。
+* **前台窗口检测**：开启「仅在指定窗口激活时响应热键」后，仅豆包窗口激活才响应，杜绝跨软件误触。
 
 ### 配置方法
-首次运行会在程序同目录生成 `config.json`（已被 `.gitignore` 忽略，不会泄露 Key）。也可在托盘菜单点「打开配置文件」。
+右键点击系统托盘图标 $\rightarrow$ **「设置...（API Key / 快捷键）」** 直接可视化配置；也可手动编辑同目录的 `config.json`（已被 `.gitignore` 忽略，不会泄露 Key）。
 
 ```json
 {
   "api_key": "你的 Key",
-  "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-  "model": "你的模型名或接入点 ID",
+  "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "model": "qwen-flash",
   "timeout_sec": 4.0,
+  "hotkey": "alt+q",
+  "undo_hotkey": "alt+z",
   "only_doubao_window": false
 }
 ```
@@ -163,5 +168,6 @@ doubao-prompt-enhancer/
 
 * **v1.0（已完成）**：纯本地零 API 伴生插件。
 * **v2.0（已完成）**：端云协同双引擎、熔断降级、前台窗口检测。
+* **v2.1（已完成）**：可视化设置窗口、一键测试连接、配置免重启热重载、`Alt + Z` 一键还原原话与自定义快捷键。
 * **v3.0（豆包生态深度集成）**：
   * 探索结合豆包开放平台的 **MCP（Model Context Protocol）协议** 与**对话内问询卡片（Widget）**，将个人高频场景偏好与增强策略扩展至多端云同步。
