@@ -1,12 +1,12 @@
 """
-可视化设置窗口模块（v2.1）
+可视化设置窗口模块（v2.2）
 
 特性：
 - 严格运行在主线程 tkinter 事件循环中（由 ToastManager.dispatch 安全拉起）
-- 内置主流 OpenAI 兼容厂商预设下拉菜单（阿里云百炼 / 火山方舟 / DeepSeek / 智谱）
-- 支持一键“测试连接”（后台线程执行，不阻塞 UI）
-- 支持自定义增强快捷键、撤销还原快捷键、以及“仅豆包窗口生效”开关
-- 点击“保存并生效”后立即写入 config.json 并触发免重启热重载
+- 采用双标签页布局：
+  1. 「AI 引擎与快捷键」：厂商预设、API Key、一键测试连接、自定义热键与窗口过滤
+  2. 「背景记忆与偏好」：改写风格预设、个人/家庭背景记忆、Windows 开机自启动
+- 点击“保存并生效”后立即写入 config.json、同步开机自启动注册表并触发免重启热重载
 """
 
 import threading
@@ -15,8 +15,11 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from config import PROVIDER_PRESETS, save_config
+from autostart import is_autostart_enabled, set_autostart
+from config import MAX_PROFILE_LENGTH, PROVIDER_PRESETS, STYLE_OPTIONS, get_style_info, save_config
 from llm_rewriter import LLMRewriter
+
+PROFILE_EXAMPLE = "所在城市：长沙\n家里老人有高血糖\n回答尽量简短大白话"
 
 
 class SettingsDialog:
@@ -47,13 +50,13 @@ class SettingsDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 设置中心 (v2.1)")
+        win.title("豆包意图增强器 · 设置中心 (v2.2)")
+        win.minsize(520, 500)
         win.resizable(False, False)
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._close)
 
-        # 居中定位
-        width, height = 520, 500
+        width, height = 540, 520
         screen_w = win.winfo_screenwidth()
         screen_h = win.winfo_screenheight()
         x = max(40, (screen_w - width) // 2)
@@ -66,11 +69,21 @@ class SettingsDialog:
         except Exception:
             pass
 
-        container = ttk.Frame(win, padding=16)
+        container = ttk.Frame(win, padding=14)
         container.pack(fill="both", expand=True)
 
-        # ---- 1. 云端 AI 改写配置 ----
-        llm_frame = ttk.LabelFrame(container, text=" 云端 AI 改写引擎（OpenAI 兼容接口） ", padding=12)
+        notebook = ttk.Notebook(container)
+        notebook.pack(fill="both", expand=True, pady=(0, 10))
+
+        tab_engine = ttk.Frame(notebook, padding=12)
+        tab_profile = ttk.Frame(notebook, padding=12)
+        notebook.add(tab_engine, text="  AI 引擎与快捷键  ")
+        notebook.add(tab_profile, text="  背景记忆与偏好  ")
+
+        # ==============================================================
+        # Tab 1: AI 引擎与快捷键
+        # ==============================================================
+        llm_frame = ttk.LabelFrame(tab_engine, text=" 云端 AI 改写引擎（OpenAI 兼容接口） ", padding=12)
         llm_frame.pack(fill="x", pady=(0, 12))
         llm_frame.columnconfigure(1, weight=1)
 
@@ -81,7 +94,6 @@ class SettingsDialog:
             variable=self._var_llm_enabled,
         ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
-        # 厂商预设
         ttk.Label(llm_frame, text="厂商预设：").grid(row=1, column=0, sticky="w", pady=4)
         preset_names = [p[0] for p in PROVIDER_PRESETS]
         self._var_preset = tk.StringVar(value=self._detect_current_preset())
@@ -91,7 +103,6 @@ class SettingsDialog:
         preset_combo.grid(row=1, column=1, columnspan=2, sticky="ew", pady=4)
         preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
-        # API Key（带显示/隐藏切换）
         ttk.Label(llm_frame, text="API Key：").grid(row=2, column=0, sticky="w", pady=4)
         self._var_api_key = tk.StringVar(value=str(self._config.get("api_key", "")))
         self._entry_key = ttk.Entry(llm_frame, textvariable=self._var_api_key, show="*")
@@ -100,17 +111,17 @@ class SettingsDialog:
         self._btn_toggle_key = ttk.Button(llm_frame, text="显示", width=6, command=self._toggle_key_visibility)
         self._btn_toggle_key.grid(row=2, column=2, pady=4)
 
-        # Base URL
         ttk.Label(llm_frame, text="Base URL：").grid(row=3, column=0, sticky="w", pady=4)
         self._var_base_url = tk.StringVar(value=str(self._config.get("base_url", "")))
         ttk.Entry(llm_frame, textvariable=self._var_base_url).grid(
             row=3, column=1, columnspan=2, sticky="ew", pady=4
         )
 
-        # Model + 超时
         ttk.Label(llm_frame, text="Model 名称：").grid(row=4, column=0, sticky="w", pady=4)
         self._var_model = tk.StringVar(value=str(self._config.get("model", "")))
-        ttk.Entry(llm_frame, textvariable=self._var_model).grid(row=4, column=1, sticky="ew", pady=4, padx=(0, 6))
+        ttk.Entry(llm_frame, textvariable=self._var_model).grid(
+            row=4, column=1, sticky="ew", pady=4, padx=(0, 6)
+        )
 
         timeout_box = ttk.Frame(llm_frame)
         timeout_box.grid(row=4, column=2, sticky="e", pady=4)
@@ -118,9 +129,8 @@ class SettingsDialog:
         self._var_timeout = tk.StringVar(value=str(self._config.get("timeout_sec", 4.0)))
         ttk.Entry(timeout_box, textvariable=self._var_timeout, width=5).pack(side="left", padx=(4, 0))
 
-        # ---- 2. 快捷键与窗口过滤 ----
-        hk_frame = ttk.LabelFrame(container, text=" 快捷键与防误触范围 ", padding=12)
-        hk_frame.pack(fill="x", pady=(0, 12))
+        hk_frame = ttk.LabelFrame(tab_engine, text=" 快捷键与防误触范围 ", padding=12)
+        hk_frame.pack(fill="x")
         hk_frame.columnconfigure(1, weight=1)
         hk_frame.columnconfigure(3, weight=1)
 
@@ -157,10 +167,92 @@ class SettingsDialog:
             row=3, column=1, columnspan=3, sticky="ew", pady=4
         )
 
-        # ---- 3. 状态提示与按钮栏 ----
+        # ==============================================================
+        # Tab 2: 背景记忆与偏好
+        # ==============================================================
+        style_frame = ttk.LabelFrame(tab_profile, text=" 改写风格 ", padding=12)
+        style_frame.pack(fill="x", pady=(0, 12))
+        style_frame.columnconfigure(1, weight=1)
+
+        cur_style_id, cur_style_label, cur_style_desc, _ = get_style_info(
+            str(self._config.get("style", "plain"))
+        )
+        ttk.Label(style_frame, text="默认风格：").grid(row=0, column=0, sticky="w", pady=4)
+        style_labels = [opt[1] for opt in STYLE_OPTIONS]
+        self._var_style_label = tk.StringVar(value=cur_style_label)
+        style_combo = ttk.Combobox(
+            style_frame, textvariable=self._var_style_label, values=style_labels, state="readonly"
+        )
+        style_combo.grid(row=0, column=1, sticky="ew", pady=4)
+        style_combo.bind("<<ComboboxSelected>>", self._on_style_selected)
+
+        self._var_style_desc = tk.StringVar(value=f"说明：{cur_style_desc}")
+        ttk.Label(
+            style_frame, textvariable=self._var_style_desc, foreground="#555555", wraplength=440
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        # 个人/家庭背景记忆
+        profile_frame = ttk.LabelFrame(tab_profile, text=" 个人 / 家庭背景记忆（User Profile） ", padding=12)
+        profile_frame.pack(fill="x", pady=(0, 12))
+
+        self._var_profile_enabled = tk.BooleanVar(
+            value=bool(self._config.get("profile_enabled", False))
+        )
+        ttk.Checkbutton(
+            profile_frame,
+            text="启用背景记忆（仅与问题相关时自动融入）",
+            variable=self._var_profile_enabled,
+        ).pack(anchor="w", pady=(0, 6))
+
+        self._txt_profile = tk.Text(
+            profile_frame,
+            height=6,
+            wrap="word",
+            font=("Microsoft YaHei UI", 9),
+            relief="solid",
+            borderwidth=1,
+        )
+        self._txt_profile.pack(fill="x")
+        existing_profile = str(self._config.get("user_profile", "")).strip()
+        if existing_profile:
+            self._txt_profile.insert("1.0", existing_profile)
+        self._txt_profile.bind("<KeyRelease>", lambda _e: self._update_profile_count())
+
+        profile_footer = ttk.Frame(profile_frame)
+        profile_footer.pack(fill="x", pady=(6, 0))
+
+        self._var_profile_count = tk.StringVar(value="")
+        ttk.Label(profile_footer, textvariable=self._var_profile_count, foreground="#666666").pack(
+            side="left"
+        )
+        ttk.Button(profile_footer, text="填入示例", command=self._fill_profile_example).pack(side="right")
+        self._update_profile_count()
+
+        # 系统集成（开机自启动）
+        sys_frame = ttk.LabelFrame(tab_profile, text=" 系统集成 ", padding=12)
+        sys_frame.pack(fill="x")
+
+        self._var_autostart = tk.BooleanVar(value=is_autostart_enabled())
+        ttk.Checkbutton(
+            sys_frame,
+            text="开机自动启动（静默运行到右下角托盘）",
+            variable=self._var_autostart,
+        ).pack(anchor="w")
+        ttk.Label(
+            sys_frame,
+            text="提示：写入当前用户注册表 Run 项，无需管理员权限；可随时在托盘菜单勾选切换。",
+            foreground="#666666",
+            wraplength=440,
+        ).pack(anchor="w", pady=(4, 0))
+
+        # ==============================================================
+        # 底部状态栏与操作按钮
+        # ==============================================================
         self._var_status = tk.StringVar(value="提示：修改后点击「保存并生效」即可免重启热更新。")
-        self._lbl_status = ttk.Label(container, textvariable=self._var_status, foreground="#2563EB", wraplength=480)
-        self._lbl_status.pack(fill="x", pady=(0, 10))
+        self._lbl_status = ttk.Label(
+            container, textvariable=self._var_status, foreground="#2563EB", wraplength=500
+        )
+        self._lbl_status.pack(fill="x", pady=(0, 8))
 
         btn_bar = ttk.Frame(container)
         btn_bar.pack(fill="x")
@@ -180,6 +272,31 @@ class SettingsDialog:
             if url and url.rstrip("/") == cur_url:
                 return name
         return PROVIDER_PRESETS[-1][0]
+
+    def _get_selected_style_id(self) -> str:
+        label = self._var_style_label.get()
+        for sid, s_label, _, _ in STYLE_OPTIONS:
+            if s_label == label:
+                return sid
+        return "plain"
+
+    def _on_style_selected(self, _event=None) -> None:
+        _, _, desc, _ = get_style_info(self._get_selected_style_id())
+        self._var_style_desc.set(f"说明：{desc}")
+
+    def _fill_profile_example(self) -> None:
+        self._txt_profile.delete("1.0", "end")
+        self._txt_profile.insert("1.0", PROFILE_EXAMPLE)
+        self._var_profile_enabled.set(True)
+        self._update_profile_count()
+
+    def _update_profile_count(self) -> None:
+        content = self._txt_profile.get("1.0", "end-1c").strip()
+        length = len(content)
+        if length > MAX_PROFILE_LENGTH:
+            self._var_profile_count.set(f"{length} / {MAX_PROFILE_LENGTH} 字（保存时将自动截断）")
+        else:
+            self._var_profile_count.set(f"{length} / {MAX_PROFILE_LENGTH} 字")
 
     def _on_preset_selected(self, _event=None) -> None:
         selected = self._var_preset.get()
@@ -205,6 +322,10 @@ class SettingsDialog:
         cfg["timeout_sec"] = float(self._var_timeout.get().strip())
         cfg["hotkey"] = self._var_hotkey.get().strip().lower()
         cfg["undo_hotkey"] = self._var_undo_hotkey.get().strip().lower()
+        cfg["style"] = self._get_selected_style_id()
+        cfg["profile_enabled"] = self._var_profile_enabled.get()
+        cfg["user_profile"] = self._txt_profile.get("1.0", "end-1c").strip()[:MAX_PROFILE_LENGTH]
+        cfg["auto_start"] = self._var_autostart.get()
         cfg["only_doubao_window"] = self._var_only_doubao.get()
         kw_raw = self._var_keywords.get().replace("，", ",")
         cfg["window_title_keywords"] = [x.strip() for x in kw_raw.split(",") if x.strip()] or ["豆包", "Doubao"]
@@ -234,7 +355,14 @@ class SettingsDialog:
             started = time.time()
             try:
                 rewriter = LLMRewriter(test_cfg)
-                sample = rewriter.rewrite("血糖高能吃西瓜吗", "饮食忌口", [])
+                active_profile = test_cfg["user_profile"] if test_cfg["profile_enabled"] else ""
+                sample = rewriter.rewrite(
+                    "血糖高能吃西瓜吗",
+                    "饮食忌口",
+                    [],
+                    style=test_cfg["style"],
+                    user_profile=active_profile,
+                )
                 elapsed = time.time() - started
                 preview = sample.replace("\n", " ")[:36]
                 self._root.after(
@@ -273,6 +401,12 @@ class SettingsDialog:
 
         if new_cfg["hotkey"] == new_cfg["undo_hotkey"]:
             messagebox.showerror("快捷键冲突", "增强快捷键和还原快捷键不能相同。", parent=self._win)
+            return
+
+        # 同步 Windows 开机自启动注册表项
+        auto_ok, auto_err = set_autostart(new_cfg["auto_start"])
+        if not auto_ok:
+            messagebox.showerror("开机自启动设置失败", auto_err, parent=self._win)
             return
 
         try:

@@ -1,8 +1,10 @@
 """
-云端 LLM 语义改写引擎（v2.0 L1 主引擎）
+云端 LLM 语义改写引擎（v2.2 L1 主引擎）
 
 - 仅依赖标准库 urllib，调用任意 OpenAI 兼容 /chat/completions 接口
 - 内置熔断器：连续失败达到阈值后，在冷却期内直接跳过云端，交由本地规则引擎兜底
+- 支持改写风格切换（长辈大白话 / 精简高效 / 详细步骤）与按需融入用户背景记忆
+- 支持返回耗时与 token 用量元数据（供量化评测 benchmark 使用）
 """
 
 import json
@@ -10,20 +12,23 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
+
+from config import get_style_info
 
 SYSTEM_PROMPT = (
     "你是“提示词改写助手”。用户会给你一句发给 AI 聊天助手的口语化短问题，"
     "你的任务是把它改写成一条更清晰、更完整、更容易得到好回答的提问，然后只输出改写后的提问本身。\n"
     "规则：\n"
-    "1. 绝对不要回答问题，不要解释，不要加引号、标题或“改写后：”之类的前缀；\n"
+    "1. 你的输出必须是一条“向 AI 发出的提问”，绝对不要自己给出问题的答案、建议或科普解释，也不要打比方解答！不要加引号、标题或“改写后：”前缀；\n"
     "2. 严禁编造或添加用户原话里没有的任何事实、处境、情绪或细节（例如“手头紧”“最近”“其实”之类的臆测）；"
     "只能使用用户原话已有的信息，缺少的背景用“请先按最常见情况回答”处理；\n"
     "3. 用第一人称、自然口语，像用户自己把话说清楚了，不要写成“角色设定+条目要求”的八股模板；\n"
     "4. 根据问题类型自行决定最合适的回答形式要求（例如：给明确结论、分步骤、给可直接复制的文案、"
     "对比表格、风险提醒等），不同问题的要求要有明显差别，只提 1~3 条最关键的；\n"
     "5. 如果提供了【本地识别提示】，把对象、紧迫度等信息自然融入，但不要生硬复述标签；\n"
-    "6. 总长度控制在原话长度的 3 倍以内，且不超过 120 字；宁可简短，也不要啰嗦堆砌。"
+    "6. 如果提供了【用户固定背景】，仅当背景信息与当前问题直接相关时才自然融入提问；与当前问题无关的背景一律忽略，严禁生硬塞入；\n"
+    "7. 【偏好风格】是让你转述给下游 AI 的回答要求，而不是让你自己照做；总长度控制在原话长度的 3 倍以内且不超过 120 字；宁可简短，也不要啰嗦堆砌。"
 )
 
 
@@ -70,28 +75,73 @@ class LLMRewriter:
     def configured(self) -> bool:
         return bool(self.config.get("llm_enabled", True)) and bool(self.config.get("api_key"))
 
-    def _build_user_message(self, text: str, scene_name: str, tags: List[str]) -> str:
-        hints = []
+    def _build_user_message(
+        self,
+        text: str,
+        scene_name: str,
+        tags: List[str],
+        style: str = "plain",
+        user_profile: str = "",
+    ) -> str:
+        parts: List[str] = []
+
+        hints: List[str] = []
         if scene_name and scene_name != "日常贴心解答":
             hints.append(f"场景：{scene_name}")
         if tags:
             hints.append("特征：" + "、".join(tags))
-        hint_line = f"【本地识别提示】{'；'.join(hints)}\n" if hints else ""
-        return f"{hint_line}【用户原话】{text}"
+        if hints:
+            parts.append(f"【本地识别提示】{'；'.join(hints)}")
 
-    def rewrite(self, text: str, scene_name: str = "", tags: List[str] = None) -> str:
-        """调用云端模型改写。失败时抛出异常，由调用方降级到本地引擎。"""
+        _, style_label, style_desc, _ = get_style_info(style)
+        parts.append(f"【偏好风格】{style_label}（{style_desc}）")
+
+        clean_profile = str(user_profile or "").strip()
+        if clean_profile:
+            parts.append(f"【用户固定背景（仅与本问题相关时融入）】\n{clean_profile}")
+
+        parts.append(f"【用户原话】{text}")
+        return "\n".join(parts)
+
+    def rewrite_with_meta(
+        self,
+        text: str,
+        scene_name: str = "",
+        tags: Optional[List[str]] = None,
+        style: Optional[str] = None,
+        user_profile: Optional[str] = None,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        调用云端模型改写，返回 (改写文本, 元数据字典)。
+        元数据包含：latency_ms, prompt_tokens, completion_tokens, total_tokens, model, style。
+        失败时抛出异常，由调用方降级到本地引擎。
+        """
         if not self.configured:
             raise RuntimeError("未配置 api_key")
         if not self.breaker.allow():
             raise RuntimeError(f"熔断冷却中（剩余 {self.breaker.remaining()}s）")
+
+        eff_style = style if style is not None else str(self.config.get("style", "plain"))
+        if user_profile is not None:
+            eff_profile = user_profile
+        else:
+            eff_profile = (
+                str(self.config.get("user_profile", ""))
+                if self.config.get("profile_enabled", False)
+                else ""
+            )
 
         url = str(self.config["base_url"]).rstrip("/") + "/chat/completions"
         payload = {
             "model": self.config["model"],
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": self._build_user_message(text, scene_name, tags or [])},
+                {
+                    "role": "user",
+                    "content": self._build_user_message(
+                        text, scene_name, tags or [], eff_style, eff_profile
+                    ),
+                },
             ],
             "temperature": float(self.config.get("temperature", 0.7)),
             "max_tokens": int(self.config.get("max_tokens", 400)),
@@ -107,18 +157,48 @@ class LLMRewriter:
             method="POST",
         )
 
+        started = time.perf_counter()
         try:
             with urllib.request.urlopen(req, timeout=float(self.config.get("timeout_sec", 4.0))) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            latency_ms = (time.perf_counter() - started) * 1000.0
             result = data["choices"][0]["message"]["content"].strip()
             result = result.strip("\"'“”「」").strip()
             if not result:
                 raise ValueError("模型返回内容为空")
+
+            usage = data.get("usage") or {}
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+            completion_tokens = int(usage.get("completion_tokens") or 0)
+            total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+
+            meta: Dict[str, Any] = {
+                "latency_ms": round(latency_ms, 1),
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+                "model": str(self.config.get("model", "")),
+                "style": eff_style,
+            }
             self.breaker.record_success()
-            return result
+            return result, meta
         except urllib.error.HTTPError as exc:
             self.breaker.record_failure()
             raise RuntimeError(f"HTTP {exc.code}（请检查 api_key / model / base_url）") from exc
         except Exception:
             self.breaker.record_failure()
             raise
+
+    def rewrite(
+        self,
+        text: str,
+        scene_name: str = "",
+        tags: Optional[List[str]] = None,
+        style: Optional[str] = None,
+        user_profile: Optional[str] = None,
+    ) -> str:
+        """调用云端模型改写，返回改写文本（向后兼容旧签名）。"""
+        result, _ = self.rewrite_with_meta(
+            text, scene_name=scene_name, tags=tags, style=style, user_profile=user_profile
+        )
+        return result

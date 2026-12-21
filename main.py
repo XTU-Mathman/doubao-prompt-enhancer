@@ -1,10 +1,10 @@
 """
-豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.1
-端云协同双引擎 + 可视化设置热重载 + 一键还原原话 + 自定义快捷键
+豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.2
+端云协同双引擎 + 可视化设置热重载 + 个人背景记忆 + 改写风格切换 + 开机自启动 + 一键还原
 
 线程架构：
 - 主线程：隐藏 tkinter 事件循环（ToastManager），安全渲染 Toast 提示与设置中心窗口
-- 托盘线程：pystray 系统托盘
+- 托盘线程：pystray 系统托盘（含改写风格子菜单与开机自启动开关）
 - 工作线程：热键触发后完成 剪贴板抓取 -> 改写/还原 -> 回填 -> 剪贴板恢复
 """
 
@@ -17,7 +17,8 @@ import keyboard
 import pystray
 import pyperclip
 
-from config import get_config_path, load_config
+from autostart import is_autostart_enabled, set_autostart
+from config import STYLE_OPTIONS, get_config_path, get_style_info, load_config, save_config
 from llm_rewriter import LLMRewriter
 from settings_window import SettingsDialog
 from templates import build_enhanced_prompt, should_enhance
@@ -100,9 +101,18 @@ class DoubaoEnhancerApp:
                 print("[跳过] 内容为上一次增强结果，防止重复增强")
                 return
 
-            # 5. 本地意图识别（同时作为 AI 的辅助提示与降级兜底）
+            # 5. 读取当前风格与背景记忆，执行本地意图识别（兼作 AI 提示与降级兜底）
             cleaned_text = raw_text.strip()
-            local_text, scene_id, scene_name, tags = build_enhanced_prompt(cleaned_text)
+            style = str(self._config.get("style", "plain"))
+            active_profile = (
+                str(self._config.get("user_profile", ""))
+                if self._config.get("profile_enabled", False)
+                else ""
+            )
+
+            local_text, scene_id, scene_name, tags = build_enhanced_prompt(
+                cleaned_text, style=style, user_profile=active_profile
+            )
             enhanced_text = local_text
             engine = "本地规则"
             cost_info = ""
@@ -112,7 +122,13 @@ class DoubaoEnhancerApp:
                 self._toast.show("⏳ 正在智能优化提示词...")
                 started = time.time()
                 try:
-                    enhanced_text = self._llm.rewrite(cleaned_text, scene_name, tags)
+                    enhanced_text = self._llm.rewrite(
+                        cleaned_text,
+                        scene_name,
+                        tags,
+                        style=style,
+                        user_profile=active_profile,
+                    )
                     engine = "AI 改写"
                     cost_info = f" ({time.time() - started:.1f}s)"
                 except Exception as exc:
@@ -127,14 +143,17 @@ class DoubaoEnhancerApp:
             # 7. 记录原文与结果，支持 Alt+Z 一键还原
             self._last_original = cleaned_text
             self._last_output = enhanced_text
+            _, style_label, _, _ = get_style_info(style)
             self._toast.show(
-                f"✨ {engine}{cost_info} 完成 ·【{scene_name}】({self._undo_hotkey.upper()} 可还原)"
+                f"✨ {engine}{cost_info} ·【{scene_name}】({style_label} · {self._undo_hotkey.upper()} 还原)"
             )
 
             tag_info = f" | 标签：{','.join(tags)}" if tags else ""
+            mem_info = " | 记忆：开" if active_profile.strip() else ""
             preview = cleaned_text.replace("\n", " ")[:28]
             print(
-                f"[成功] 引擎：{engine}{cost_info} | 场景：【{scene_name}】({scene_id}){tag_info} | "
+                f"[成功] 引擎：{engine}{cost_info} | 场景：【{scene_name}】({scene_id}) | "
+                f"风格：{style_label}{mem_info}{tag_info} | "
                 f"原句：{preview}{'...' if len(cleaned_text) > 28 else ''}"
             )
 
@@ -186,7 +205,6 @@ class DoubaoEnhancerApp:
             time.sleep(0.06)
             keyboard.send("ctrl+v")
 
-            # 清空 _last_output，允许用户对还原后的原话再次按增强热键
             self._last_output = ""
             self._toast.show("↩️ 已还原为上一次原始输入")
             preview = self._last_original.replace("\n", " ")[:28]
@@ -246,14 +264,13 @@ class DoubaoEnhancerApp:
             self._hotkey_registered = False
 
     def reload_config(self, new_config: Dict[str, Any]) -> Tuple[bool, str]:
-        """免重启热重载：更新 LLM 引擎、熔断器、快捷键和托盘菜单状态。"""
+        """免重启热重载：更新 LLM 引擎、熔断器、风格/记忆、快捷键和托盘菜单状态。"""
         old_hotkey, old_undo = self._hotkey, self._undo_hotkey
         new_hotkey = str(new_config.get("hotkey", "alt+q"))
         new_undo = str(new_config.get("undo_hotkey", "alt+z"))
 
         ok, err = self._register_hotkeys(new_hotkey, new_undo)
         if not ok:
-            # 回滚旧快捷键，避免程序失灵
             self._register_hotkeys(old_hotkey, old_undo)
             return False, err
 
@@ -274,7 +291,7 @@ class DoubaoEnhancerApp:
         return True, ""
 
     # ------------------------------------------------------------------
-    # 系统托盘菜单与设置窗口
+    # 系统托盘菜单与快捷开关
     # ------------------------------------------------------------------
     def _get_status_label(self, _item=None) -> str:
         if self.enabled:
@@ -282,12 +299,70 @@ class DoubaoEnhancerApp:
         return "豆包意图增强器 - 已暂停"
 
     def _get_engine_label(self, _item=None) -> str:
+        _, style_label, _, _ = get_style_info(str(self._config.get("style", "plain")))
+        mem_suffix = (
+            " · 记忆开"
+            if self._config.get("profile_enabled", False) and str(self._config.get("user_profile", "")).strip()
+            else ""
+        )
         if self._llm.configured:
-            return f"引擎：AI 改写（{self._config.get('model')}）+ 本地兜底"
-        return "引擎：本地规则（未配置 api_key）"
+            return f"引擎：AI 改写（{self._config.get('model')}）· 风格：{style_label}{mem_suffix}"
+        return f"引擎：本地规则 · 风格：{style_label}{mem_suffix}"
 
     def _get_toggle_label(self, _item=None) -> str:
         return "暂停快捷键" if self.enabled else "恢复快捷键"
+
+    def _make_style_handler(self, style_id: str):
+        def _handler(icon: pystray.Icon, _item) -> None:
+            self._switch_style(icon, style_id)
+
+        return _handler
+
+    def _make_style_checker(self, style_id: str):
+        def _checked(_item) -> bool:
+            return str(self._config.get("style", "plain")) == style_id
+
+        return _checked
+
+    def _switch_style(self, icon: pystray.Icon, style_id: str) -> None:
+        _, style_label, _, _ = get_style_info(style_id)
+        updated = dict(self._config)
+        updated["style"] = style_id
+        try:
+            saved = save_config(updated)
+        except OSError as exc:
+            print(f"[警告] 保存风格配置失败: {exc}")
+            self._toast.show(f"❌ 风格切换保存失败：{exc}")
+            return
+
+        self._config = saved
+        self._llm = LLMRewriter(self._config)
+        icon.update_menu()
+        print(f"[风格] 已切换为：【{style_label}】({style_id})")
+        self._toast.show(f"✨ 已切换风格：【{style_label}】")
+
+    def _toggle_autostart(self, icon: pystray.Icon, _item) -> None:
+        target = not is_autostart_enabled()
+        ok, err = set_autostart(target)
+        if not ok:
+            print(f"[警告] {err}")
+            self._toast.show(f"❌ {err}")
+            return
+
+        updated = dict(self._config)
+        updated["auto_start"] = target
+        try:
+            self._config = save_config(updated)
+        except OSError as exc:
+            print(f"[警告] 同步开机自启动配置到 config.json 失败: {exc}")
+
+        icon.update_menu()
+        if target:
+            print("[系统] 已开启开机自启动。")
+            self._toast.show("✅ 已开启开机自启动")
+        else:
+            print("[系统] 已关闭开机自启动。")
+            self._toast.show("已关闭开机自启动")
 
     def _open_settings(self, _icon=None, _item=None) -> None:
         """通过主线程调度打开可视化设置窗口。"""
@@ -333,11 +408,29 @@ class DoubaoEnhancerApp:
         self._toast.stop()
 
     def _start_tray(self) -> None:
+        style_menu = pystray.Menu(
+            *[
+                pystray.MenuItem(
+                    label,
+                    self._make_style_handler(style_id),
+                    checked=self._make_style_checker(style_id),
+                    radio=True,
+                )
+                for style_id, label, _, _ in STYLE_OPTIONS
+            ]
+        )
+
         menu = pystray.Menu(
             pystray.MenuItem(self._get_status_label, None, enabled=False),
             pystray.MenuItem(self._get_engine_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("设置...（API Key / 快捷键）", self._open_settings),
+            pystray.MenuItem("设置...（API Key / 背景记忆 / 快捷键）", self._open_settings),
+            pystray.MenuItem("改写风格", style_menu),
+            pystray.MenuItem(
+                "开机自启动",
+                self._toggle_autostart,
+                checked=lambda _item: is_autostart_enabled(),
+            ),
             pystray.MenuItem("打开配置文件 (config.json)", self._open_config_file),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(self._get_toggle_label, self._toggle_enabled),
@@ -356,7 +449,7 @@ class DoubaoEnhancerApp:
     # ------------------------------------------------------------------
     def run(self) -> None:
         print("=" * 64)
-        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.1")
+        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.2")
         print("=" * 64)
         print(f"[引擎] {self._get_engine_label()}")
         print(
@@ -372,7 +465,7 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v2.1 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v2.2 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
 
         try:

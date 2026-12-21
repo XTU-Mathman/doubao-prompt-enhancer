@@ -10,6 +10,8 @@
 import re
 from typing import Dict, List, Tuple
 
+from config import get_style_info
+
 # 防重复嵌套的特征标记（不同场景末尾统一隐蔽附带，避免重复触发）
 TEMPLATE_MARKER = "[原问:"
 
@@ -220,7 +222,9 @@ def classify_intent(text: str) -> Tuple[str, str, int]:
     return best_scene, SCENE_NAMES[best_scene], best_score
 
 
-def build_enhanced_prompt(text: str) -> Tuple[str, str, str, List[str]]:
+def build_enhanced_prompt(
+    text: str, style: str = "plain", user_profile: str = ""
+) -> Tuple[str, str, str, List[str]]:
     """
     为不同场景生成形态、语气、输出格式完全差异化的提示词。
 
@@ -362,6 +366,24 @@ def build_enhanced_prompt(text: str) -> Tuple[str, str, str, List[str]]:
             f"{compare_tail}"
             "如果我没说清前提，先按最常见情况回答，最后再顺口问我 1~2 个补充问题。"
         ).strip()
+
+    style_id, _, _, style_hint = get_style_info(style)
+    extra_lines: List[str] = []
+    if style_id in ("concise", "detailed"):
+        extra_lines.append(style_hint)
+
+    clean_profile = str(user_profile or "").strip()
+    if clean_profile:
+        compact = "；".join(
+            line.strip() for line in clean_profile.splitlines() if line.strip()
+        )
+        if len(compact) > 120:
+            compact = compact[:120].rstrip("；，, ") + "..."
+        if compact:
+            extra_lines.append(f"补充背景：{compact}（仅与本问题相关时参考）。")
+
+    if extra_lines:
+        body = body + "\n" + "\n".join(extra_lines)
 
     enhanced_text = f"{body}\n{TEMPLATE_MARKER}{cleaned}]"
     return enhanced_text, scene_id, scene_name, list(sig["tags"])

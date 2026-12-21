@@ -1,10 +1,10 @@
 """
-配置加载与保存模块（v2.1）
+配置加载与保存模块（v2.2）
 
 - 配置文件 config.json 与 exe / main.py 放在同一目录，首次运行自动生成模板
 - 支持任意 OpenAI 兼容接口（阿里云百炼 / 火山方舟豆包 / DeepSeek / 智谱 等）
 - api_key 也可通过环境变量 DOUBAO_ENHANCER_API_KEY 提供（优先级高于文件）
-- 支持热保存与字段规范化校验
+- 支持热保存、字段规范化校验、改写风格预设与个人背景记忆配置
 """
 
 import json
@@ -23,6 +23,41 @@ PROVIDER_PRESETS: List[Tuple[str, str, str]] = [
     ("自定义（OpenAI 兼容）", "", ""),
 ]
 
+# 改写风格预设（全局单一事实源）：(style_id, 显示名称, 改写时向目标AI提出的要求, 本地规则补充句)
+STYLE_OPTIONS: List[Tuple[str, str, str, str]] = [
+    (
+        "plain",
+        "长辈大白话",
+        "在改写后的提问里，要求目标 AI 全程用大白话回答、少用专业词并先给结论",
+        "请全程用大白话、先给结论。",
+    ),
+    (
+        "concise",
+        "精简高效",
+        "在改写后的提问里，要求目标 AI 尽量简短精炼、直给核心结论或简明要点",
+        "请尽量简短精炼、直给要点。",
+    ),
+    (
+        "detailed",
+        "详细步骤",
+        "在改写后的提问里，要求目标 AI 给出详细分步说明、所需条件和避坑提醒",
+        "请给出详细分步说明和避坑提醒。",
+    ),
+]
+
+VALID_STYLE_IDS = {opt[0] for opt in STYLE_OPTIONS}
+MAX_PROFILE_LENGTH = 300
+
+
+def get_style_info(style_id: str) -> Tuple[str, str, str, str]:
+    """根据 style_id 返回风格四元组，未命中时回落至 plain（长辈大白话）。"""
+    sid = str(style_id or "").strip().lower()
+    for opt in STYLE_OPTIONS:
+        if opt[0] == sid:
+            return opt
+    return STYLE_OPTIONS[0]
+
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "_说明": "填写 api_key 后即启用 AI 改写；留空则自动使用本地规则引擎。base_url 与 model 按所用厂商修改。",
     "llm_enabled": True,
@@ -34,6 +69,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "temperature": 0.7,
     "hotkey": "alt+q",
     "undo_hotkey": "alt+z",
+    "style": "plain",
+    "profile_enabled": False,
+    "user_profile": "",
+    "auto_start": False,
     "only_doubao_window": False,
     "window_title_keywords": ["豆包", "Doubao"],
     "breaker_fail_threshold": 3,
@@ -73,6 +112,13 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
     undo_hotkey = str(cfg.get("undo_hotkey", "alt+z")).strip().lower()
     cfg["undo_hotkey"] = undo_hotkey if undo_hotkey else "alt+z"
+
+    style = str(cfg.get("style", "plain")).strip().lower()
+    cfg["style"] = style if style in VALID_STYLE_IDS else "plain"
+
+    cfg["profile_enabled"] = bool(cfg.get("profile_enabled", False))
+    cfg["user_profile"] = str(cfg.get("user_profile", "")).strip()[:MAX_PROFILE_LENGTH]
+    cfg["auto_start"] = bool(cfg.get("auto_start", False))
 
     cfg["only_doubao_window"] = bool(cfg.get("only_doubao_window", False))
     kw = cfg.get("window_title_keywords", ["豆包", "Doubao"])
