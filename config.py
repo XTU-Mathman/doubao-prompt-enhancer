@@ -73,6 +73,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "profile_enabled": False,
     "user_profile": "",
     "auto_start": False,
+    "prefer_uia": True,
     "only_doubao_window": False,
     "window_title_keywords": ["豆包", "Doubao"],
     "breaker_fail_threshold": 3,
@@ -119,6 +120,7 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     cfg["profile_enabled"] = bool(cfg.get("profile_enabled", False))
     cfg["user_profile"] = str(cfg.get("user_profile", "")).strip()[:MAX_PROFILE_LENGTH]
     cfg["auto_start"] = bool(cfg.get("auto_start", False))
+    cfg["prefer_uia"] = bool(cfg.get("prefer_uia", True))
 
     cfg["only_doubao_window"] = bool(cfg.get("only_doubao_window", False))
     kw = cfg.get("window_title_keywords", ["豆包", "Doubao"])

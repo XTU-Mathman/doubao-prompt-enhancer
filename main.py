@@ -1,11 +1,12 @@
 """
-豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.2
-端云协同双引擎 + 可视化设置热重载 + 个人背景记忆 + 改写风格切换 + 开机自启动 + 一键还原
+豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.3
+端云协同双引擎 + 可视化设置热重载 + 个人背景记忆 + 改写风格切换 + 开机自启动
++ 切窗 HWND 防误贴 + 全格式剪贴板无损快照保护 + Windows 原生 UIA 直读直写
 
 线程架构：
 - 主线程：隐藏 tkinter 事件循环（ToastManager），安全渲染 Toast 提示与设置中心窗口
 - 托盘线程：pystray 系统托盘（含改写风格子菜单与开机自启动开关）
-- 工作线程：热键触发后完成 剪贴板抓取 -> 改写/还原 -> 回填 -> 剪贴板恢复
+- 工作线程：热键触发后完成 UIA直读/剪贴板快照读取 -> 改写/还原 -> 切窗校验 -> UIA直写/回填 -> 无损恢复剪贴板
 """
 
 import os
@@ -15,15 +16,26 @@ from typing import Any, Dict, Optional, Tuple
 
 import keyboard
 import pystray
-import pyperclip
 
 from autostart import is_autostart_enabled, set_autostart
+from clipboard_guard import (
+    ClipboardSnapshot,
+    clear_clipboard,
+    get_clipboard_text,
+    set_clipboard_text,
+)
 from config import STYLE_OPTIONS, get_config_path, get_style_info, load_config, save_config
 from llm_rewriter import LLMRewriter
 from settings_window import SettingsDialog
 from templates import build_enhanced_prompt, should_enhance
 from ui_feedback import ToastManager, create_tray_icon_image
-from window_guard import is_target_window_active
+from uia_bridge import try_read_focused_text, try_write_focused_text
+from window_guard import (
+    get_foreground_hwnd,
+    get_window_title,
+    is_same_foreground_window,
+    is_target_window_active,
+)
 
 
 def _release_hotkey_keys(hotkey: str) -> None:
@@ -56,7 +68,7 @@ class DoubaoEnhancerApp:
         self._settings_dialog: Optional[SettingsDialog] = None
 
     # ------------------------------------------------------------------
-    # 核心提示词增强链路
+    # 核心提示词增强链路（v2.3：UIA 优先 + 切窗防误贴 + 全格式剪贴板无损保护）
     # ------------------------------------------------------------------
     def _enhance_prompt(self) -> None:
         if not self.enabled:
@@ -66,31 +78,43 @@ class DoubaoEnhancerApp:
             print("[跳过] 上一次操作尚未完成，忽略重复触发。")
             return
 
-        original_clipboard = None
-        clipboard_backed_up = False
+        snapshot: Optional[ClipboardSnapshot] = None
+        preserve_result_in_clipboard = False
+        read_channel = "剪贴板"
+        write_channel = "剪贴板"
+        already_selected = False
 
         try:
-            # 1. 备份用户当前剪贴板内容（仅纯文本）
-            try:
-                original_clipboard = pyperclip.paste()
-                clipboard_backed_up = True
-            except Exception as exc:
-                print(f"[警告] 读取原剪贴板失败（可能包含图片或文件），将跳过恢复: {exc}")
+            # 1. 记录触发瞬间的前台窗口句柄（用于改写完成后的切窗防误贴校验）
+            origin_hwnd = get_foreground_hwnd()
+            origin_title = get_window_title(origin_hwnd)
+            prefer_uia = bool(self._config.get("prefer_uia", True))
 
             # 2. 等待并动态释放热键按键，避免 Alt/Shift/Ctrl 粘滞冲突
             time.sleep(0.12)
             _release_hotkey_keys(self._hotkey)
             time.sleep(0.05)
 
-            # 3. 清空剪贴板，模拟全选 + 复制抓取输入框文本
-            pyperclip.copy("")
-            time.sleep(0.05)
-            keyboard.send("ctrl+a")
-            time.sleep(0.08)
-            keyboard.send("ctrl+c")
-            time.sleep(0.12)
+            # 3. 读取阶段：优先 Windows UIA 直读（全程不碰剪贴板），失败自动回落无损快照 + Ctrl+A/C
+            raw_text = ""
+            uia_read_ok = False
+            if prefer_uia:
+                uia_read_ok, raw_text = try_read_focused_text()
+                if uia_read_ok:
+                    read_channel = "UIA"
+                    already_selected = False
 
-            raw_text = pyperclip.paste()
+            if not uia_read_ok:
+                snapshot = ClipboardSnapshot.capture()
+                clear_clipboard()
+                time.sleep(0.04)
+                keyboard.send("ctrl+a")
+                time.sleep(0.08)
+                keyboard.send("ctrl+c")
+                time.sleep(0.12)
+                raw_text = get_clipboard_text()
+                read_channel = "剪贴板"
+                already_selected = True
 
             # 4. 防误触与边界校验
             allowed, reason = should_enhance(raw_text)
@@ -135,12 +159,39 @@ class DoubaoEnhancerApp:
                     engine = "本地规则（AI 降级）"
                     print(f"[降级] 云端改写失败，已切换本地规则: {exc}")
 
-            # 6. 写入剪贴板并模拟粘贴覆盖
-            pyperclip.copy(enhanced_text)
-            time.sleep(0.08)
-            keyboard.send("ctrl+v")
+            # 6. 切窗防误贴检查（#1）：若等待 AI 改写期间用户切换了窗口，绝不盲目粘贴覆盖新窗口
+            if not is_same_foreground_window(origin_hwnd):
+                self._last_original = cleaned_text
+                self._last_output = enhanced_text
+                set_clipboard_text(enhanced_text)
+                preserve_result_in_clipboard = True
+                self._toast.show("⚠️ 检测到已切换窗口，已取消自动粘贴（结果已复制，可直接 Ctrl+V）")
+                print(
+                    f"[防误贴] 窗口已切换（原：{origin_title or origin_hwnd}），"
+                    f"已中止自动回填并将改写结果暂存剪贴板。"
+                )
+                return
 
-            # 7. 记录原文与结果，支持 Alt+Z 一键还原
+            # 7. 回填阶段：优先 UIA 直写（含写后读回校验），失败自动回落全格式无损快照 + Ctrl+V
+            uia_write_ok = False
+            if prefer_uia:
+                uia_write_ok = try_write_focused_text(enhanced_text)
+                if uia_write_ok:
+                    write_channel = "UIA"
+
+            if not uia_write_ok:
+                # 若读取走了 UIA 尚未拍摄剪贴板快照，回落前务必先拍全格式快照保护截图/文件/富文本
+                if snapshot is None:
+                    snapshot = ClipboardSnapshot.capture()
+                set_clipboard_text(enhanced_text)
+                time.sleep(0.06)
+                if not already_selected:
+                    keyboard.send("ctrl+a")
+                    time.sleep(0.06)
+                keyboard.send("ctrl+v")
+                write_channel = "剪贴板"
+
+            # 8. 记录原文与结果，支持 Alt+Z 一键还原
             self._last_original = cleaned_text
             self._last_output = enhanced_text
             _, style_label, _, _ = get_style_info(style)
@@ -152,8 +203,8 @@ class DoubaoEnhancerApp:
             mem_info = " | 记忆：开" if active_profile.strip() else ""
             preview = cleaned_text.replace("\n", " ")[:28]
             print(
-                f"[成功] 引擎：{engine}{cost_info} | 场景：【{scene_name}】({scene_id}) | "
-                f"风格：{style_label}{mem_info}{tag_info} | "
+                f"[成功] 引擎：{engine}{cost_info} | 通道：{read_channel}->{write_channel} | "
+                f"场景：【{scene_name}】({scene_id}) | 风格：{style_label}{mem_info}{tag_info} | "
                 f"原句：{preview}{'...' if len(cleaned_text) > 28 else ''}"
             )
 
@@ -161,16 +212,16 @@ class DoubaoEnhancerApp:
             print(f"[错误] 执行提示词增强时发生异常: {exc}")
 
         finally:
-            if clipboard_backed_up and original_clipboard is not None:
+            if snapshot is not None and not preserve_result_in_clipboard:
                 time.sleep(0.3)
                 try:
-                    pyperclip.copy(original_clipboard)
+                    snapshot.restore()
                 except Exception as exc:
-                    print(f"[警告] 恢复剪贴板失败: {exc}")
+                    print(f"[警告] 无损恢复剪贴板失败: {exc}")
             self._enhance_lock.release()
 
     # ------------------------------------------------------------------
-    # 一键还原原话（默认 Alt + Z）
+    # 一键还原原话（默认 Alt + Z，同样支持 UIA 优先与全格式剪贴板无损保护）
     # ------------------------------------------------------------------
     def _undo_last_enhance(self) -> None:
         if not self.enabled:
@@ -185,39 +236,55 @@ class DoubaoEnhancerApp:
             print("[跳过] 上一次操作尚未完成，忽略还原触发。")
             return
 
-        original_clipboard = None
-        clipboard_backed_up = False
+        snapshot: Optional[ClipboardSnapshot] = None
+        preserve_result_in_clipboard = False
+        write_channel = "剪贴板"
 
         try:
-            try:
-                original_clipboard = pyperclip.paste()
-                clipboard_backed_up = True
-            except Exception as exc:
-                print(f"[警告] 读取原剪贴板失败，将跳过恢复: {exc}")
+            origin_hwnd = get_foreground_hwnd()
+            prefer_uia = bool(self._config.get("prefer_uia", True))
 
             time.sleep(0.12)
             _release_hotkey_keys(self._undo_hotkey)
             time.sleep(0.05)
 
-            pyperclip.copy(self._last_original)
-            time.sleep(0.06)
-            keyboard.send("ctrl+a")
-            time.sleep(0.06)
-            keyboard.send("ctrl+v")
+            if not is_same_foreground_window(origin_hwnd):
+                set_clipboard_text(self._last_original)
+                preserve_result_in_clipboard = True
+                self._toast.show("⚠️ 检测到已切换窗口，已取消自动还原（原话已复制）")
+                return
+
+            uia_write_ok = False
+            if prefer_uia:
+                uia_write_ok = try_write_focused_text(self._last_original)
+                if uia_write_ok:
+                    write_channel = "UIA"
+
+            if not uia_write_ok:
+                snapshot = ClipboardSnapshot.capture()
+                set_clipboard_text(self._last_original)
+                time.sleep(0.06)
+                keyboard.send("ctrl+a")
+                time.sleep(0.06)
+                keyboard.send("ctrl+v")
+                write_channel = "剪贴板"
 
             self._last_output = ""
             self._toast.show("↩️ 已还原为上一次原始输入")
             preview = self._last_original.replace("\n", " ")[:28]
-            print(f"[还原] 已恢复原句：{preview}{'...' if len(self._last_original) > 28 else ''}")
+            print(
+                f"[还原] 通道：{write_channel} | 已恢复原句："
+                f"{preview}{'...' if len(self._last_original) > 28 else ''}"
+            )
 
         except Exception as exc:
             print(f"[错误] 执行撤销还原时发生异常: {exc}")
 
         finally:
-            if clipboard_backed_up and original_clipboard is not None:
+            if snapshot is not None and not preserve_result_in_clipboard:
                 time.sleep(0.3)
                 try:
-                    pyperclip.copy(original_clipboard)
+                    snapshot.restore()
                 except Exception as exc:
                     print(f"[警告] 恢复剪贴板失败: {exc}")
             self._enhance_lock.release()
@@ -264,7 +331,7 @@ class DoubaoEnhancerApp:
             self._hotkey_registered = False
 
     def reload_config(self, new_config: Dict[str, Any]) -> Tuple[bool, str]:
-        """免重启热重载：更新 LLM 引擎、熔断器、风格/记忆、快捷键和托盘菜单状态。"""
+        """免重启热重载：更新 LLM 引擎、熔断器、风格/记忆、UIA 偏好、快捷键和托盘菜单状态。"""
         old_hotkey, old_undo = self._hotkey, self._undo_hotkey
         new_hotkey = str(new_config.get("hotkey", "alt+q"))
         new_undo = str(new_config.get("undo_hotkey", "alt+z"))
@@ -283,6 +350,7 @@ class DoubaoEnhancerApp:
 
         print(
             f"[热重载] 配置已生效 | {self._get_engine_label()} | "
+            f"UIA优先：{'开' if self._config.get('prefer_uia', True) else '关'} | "
             f"增强：{self._hotkey.upper()} | 还原：{self._undo_hotkey.upper()}"
         )
         self._toast.show(
@@ -449,9 +517,13 @@ class DoubaoEnhancerApp:
     # ------------------------------------------------------------------
     def run(self) -> None:
         print("=" * 64)
-        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.2")
+        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.3")
         print("=" * 64)
         print(f"[引擎] {self._get_engine_label()}")
+        print(
+            f"[交互] UIA 直读直写：{'开启（不兼容自动回落）' if self._config.get('prefer_uia', True) else '关闭'} | "
+            f"切窗防误贴：开启 | 剪贴板全格式无损保护：开启"
+        )
         print(
             f"[启动] 增强快捷键：{self._hotkey.upper()} | "
             f"还原快捷键：{self._undo_hotkey.upper()} | 系统托盘图标已就绪"
@@ -465,7 +537,7 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v2.2 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v2.3 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
 
         try:

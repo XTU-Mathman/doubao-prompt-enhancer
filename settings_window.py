@@ -50,13 +50,13 @@ class SettingsDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 设置中心 (v2.2)")
-        win.minsize(520, 500)
+        win.title("豆包意图增强器 · 设置中心 (v2.3)")
+        win.minsize(520, 520)
         win.resizable(False, False)
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._close)
 
-        width, height = 540, 520
+        width, height = 540, 545
         screen_w = win.winfo_screenwidth()
         screen_h = win.winfo_screenheight()
         x = max(40, (screen_w - width) // 2)
@@ -166,6 +166,13 @@ class SettingsDialog:
         ttk.Entry(hk_frame, textvariable=self._var_keywords).grid(
             row=3, column=1, columnspan=3, sticky="ew", pady=4
         )
+
+        self._var_prefer_uia = tk.BooleanVar(value=bool(self._config.get("prefer_uia", True)))
+        ttk.Checkbutton(
+            hk_frame,
+            text="优先使用 Windows UIA 直读直写（不碰剪贴板，不兼容自动回落）",
+            variable=self._var_prefer_uia,
+        ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         # ==============================================================
         # Tab 2: 背景记忆与偏好
@@ -326,6 +333,7 @@ class SettingsDialog:
         cfg["profile_enabled"] = self._var_profile_enabled.get()
         cfg["user_profile"] = self._txt_profile.get("1.0", "end-1c").strip()[:MAX_PROFILE_LENGTH]
         cfg["auto_start"] = self._var_autostart.get()
+        cfg["prefer_uia"] = self._var_prefer_uia.get()
         cfg["only_doubao_window"] = self._var_only_doubao.get()
         kw_raw = self._var_keywords.get().replace("，", ",")
         cfg["window_title_keywords"] = [x.strip() for x in kw_raw.split(",") if x.strip()] or ["豆包", "Doubao"]
