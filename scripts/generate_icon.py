@@ -4,6 +4,7 @@
 """
 
 import os
+import sys
 from PIL import Image, ImageDraw
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +53,10 @@ def render_icon(size: int = 256) -> Image.Image:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
     icon_img = render_icon(256)
     sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]

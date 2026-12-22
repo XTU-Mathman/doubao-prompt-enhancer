@@ -766,6 +766,11 @@ def build_report_md(
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="Doubao Prompt Enhancer Benchmark v2.5")
     parser.add_argument("--mode", choices=["local", "full"], default="local")
     parser.add_argument("--style", choices=["plain", "concise", "detailed"], default="plain")
