@@ -50,13 +50,13 @@ class SettingsDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 设置中心 (v2.3)")
-        win.minsize(520, 520)
+        win.title("豆包意图增强器 · 设置中心 (v2.4)")
+        win.minsize(520, 540)
         win.resizable(False, False)
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._close)
 
-        width, height = 540, 545
+        width, height = 540, 565
         screen_w = win.winfo_screenwidth()
         screen_h = win.winfo_screenheight()
         x = max(40, (screen_w - width) // 2)
@@ -128,6 +128,13 @@ class SettingsDialog:
         ttk.Label(timeout_box, text="超时(秒):").pack(side="left")
         self._var_timeout = tk.StringVar(value=str(self._config.get("timeout_sec", 4.0)))
         ttk.Entry(timeout_box, textvariable=self._var_timeout, width=5).pack(side="left", padx=(4, 0))
+
+        ttk.Label(
+            llm_frame,
+            text="安全提示：保存后 API Key 将使用 Windows DPAPI 本地加密存储在 config.json 中。",
+            foreground="#666666",
+            wraplength=460,
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         hk_frame = ttk.LabelFrame(tab_engine, text=" 快捷键与防误触范围 ", padding=12)
         hk_frame.pack(fill="x")

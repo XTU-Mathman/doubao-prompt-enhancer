@@ -17,5 +17,8 @@ dist/
 .DS_Store
 Thumbs.db
 
-# 本地配置（含 API Key，切勿提交）
+# 鏈湴閰嶇疆銆佹棩蹇椾笌鍘嗗彶璁板綍锛堝彲鑳藉惈鏁忔劅淇℃伅锛屽垏鍕挎彁浜わ級
 config.json
+history.json
+logs/
+*.log

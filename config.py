@@ -1,16 +1,22 @@
 """
-配置加载与保存模块（v2.2）
+配置加载与保存模块（v2.4）
 
 - 配置文件 config.json 与 exe / main.py 放在同一目录，首次运行自动生成模板
 - 支持任意 OpenAI 兼容接口（阿里云百炼 / 火山方舟豆包 / DeepSeek / 智谱 等）
-- api_key 也可通过环境变量 DOUBAO_ENHANCER_API_KEY 提供（优先级高于文件）
+- api_key 在磁盘上使用 Windows DPAPI 加密存储（`dpapi:...`），自动兼容迁移旧明文配置
+- api_key 也可通过环境变量 DOUBAO_ENHANCER_API_KEY 提供（优先级高于文件，且不落盘）
 - 支持热保存、字段规范化校验、改写风格预设与个人背景记忆配置
 """
 
 import json
+import logging
 import os
 import sys
 from typing import Any, Dict, List, Tuple
+
+from secret_store import is_encrypted, protect_secret, unprotect_secret
+
+_logger = logging.getLogger("doubao_enhancer")
 
 CONFIG_FILENAME = "config.json"
 
@@ -59,7 +65,7 @@ def get_style_info(style_id: str) -> Tuple[str, str, str, str]:
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "_说明": "填写 api_key 后即启用 AI 改写；留空则自动使用本地规则引擎。base_url 与 model 按所用厂商修改。",
+    "_说明": "填写 api_key 后即启用 AI 改写（保存后自动使用 Windows DPAPI 本地加密）；留空则使用本地规则引擎。",
     "llm_enabled": True,
     "api_key": "",
     "base_url": "https://ark.cn-beijing.volces.com/api/v3",
@@ -136,17 +142,18 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def load_config() -> Dict[str, Any]:
-    """读取配置；文件缺失则生成模板；字段缺失用默认值补全。"""
+    """读取配置；自动解密 DPAPI 密钥并静默迁移旧版明文密钥。"""
     path = get_config_path()
     raw: Dict[str, Any] = {}
+    need_migrate = False
 
     if not os.path.exists(path):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
-            print(f"[配置] 已生成配置模板：{path}")
+            _logger.info(f"[配置] 已生成配置模板：{path}")
         except OSError as exc:
-            print(f"[警告] 无法生成配置模板: {exc}")
+            _logger.warning(f"[配置] 无法生成配置模板: {exc}")
     else:
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -154,10 +161,26 @@ def load_config() -> Dict[str, Any]:
             if isinstance(loaded, dict):
                 raw = loaded
         except (OSError, json.JSONDecodeError) as exc:
-            print(f"[警告] 配置文件读取失败，使用默认配置: {exc}")
+            _logger.warning(f"[配置] 配置文件读取失败，使用默认配置: {exc}")
+
+    stored_key = str(raw.get("api_key", "")).strip()
+    if stored_key:
+        if is_encrypted(stored_key):
+            raw["api_key"] = unprotect_secret(stored_key)
+        else:
+            # 检测到旧版明文密钥，加载时自动静默迁移为 DPAPI 密文
+            need_migrate = True
 
     config = _normalize_config(raw)
 
+    if need_migrate and config["api_key"]:
+        try:
+            save_config(config)
+            _logger.info("[安全] 已自动将 config.json 中的明文 API Key 迁移为 Windows DPAPI 加密存储。")
+        except OSError as exc:
+            _logger.warning(f"[安全] 迁移加密 API Key 失败（不影响本次运行）: {exc}")
+
+    # 环境变量优先级高于文件且不落盘
     env_key = os.environ.get("DOUBAO_ENHANCER_API_KEY", "").strip()
     if env_key:
         config["api_key"] = env_key
@@ -166,9 +189,13 @@ def load_config() -> Dict[str, Any]:
 
 
 def save_config(new_config: Dict[str, Any]) -> Dict[str, Any]:
-    """规范化并写入 config.json，返回生效配置。"""
+    """规范化并写入 config.json（api_key 自动 DPAPI 加密落盘），返回含明文 Key 的内存生效配置。"""
     normalized = _normalize_config(new_config)
+    disk_copy = dict(normalized)
+    if disk_copy["api_key"]:
+        disk_copy["api_key"] = protect_secret(disk_copy["api_key"])
+
     path = get_config_path()
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(normalized, f, ensure_ascii=False, indent=2)
+        json.dump(disk_copy, f, ensure_ascii=False, indent=2)
     return normalized

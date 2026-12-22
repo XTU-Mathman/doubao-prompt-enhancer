@@ -1,5 +1,9 @@
 # ✨ Doubao Prompt Enhancer（豆包桌面端“意图增强”伴生插件）
 
+[![CI](https://github.com/XTU-Mathman/doubao-prompt-enhancer/actions/workflows/ci.yml/badge.svg)](https://github.com/XTU-Mathman/doubao-prompt-enhancer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/XTU-Mathman/doubao-prompt-enhancer)](https://github.com/XTU-Mathman/doubao-prompt-enhancer/releases/latest)
+
 > 面向泛大众及中老年用户的 **Windows 零依赖、无感式提示词增强伴生工具**：在豆包 Desktop 输入框用大白话写下短句，按下 `Alt + Q`，本地毫秒级完成「细分场景识别 + 动态人群/约束提取 + 差异化提问组装」并自动回填覆盖，让大模型首轮即可给出直白、清晰、可落地的优质回答。
 
 ---
@@ -108,6 +112,7 @@ pythonw main.py
 ```powershell
 python -m pip install pyinstaller
 python -m PyInstaller --noconfirm --clean --onefile --noconsole `
+  --icon "assets\app.ico" `
   --name "DoubaoPromptEnhancer" `
   --hidden-import "pystray._win32" `
   --hidden-import "PIL._tkinter_finder" `
@@ -123,20 +128,35 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole `
 
 ```text
 doubao-prompt-enhancer/
-├── main.py             # 主控入口：热键监听、剪贴板保护链路、pystray 托盘与多线程协调
+├── main.py             # 主控入口：热键监听、UIA/剪贴板链路、托盘与多线程协调
 ├── templates.py        # 本地核心引擎：边界校验、12 细分场景路由、动态槽位抽取与多形态组装
-├── llm_rewriter.py     # v2.0 云端改写引擎：OpenAI 兼容接口 + 熔断器
-├── config.py           # 配置加载、保存、厂商与风格预设（config.json / 环境变量）
+├── llm_rewriter.py     # 云端改写引擎：OpenAI 兼容接口 + 熔断器 + token 统计
+├── config.py           # 配置加载、保存、厂商与风格预设（API Key 自动 DPAPI 加密）
+├── secret_store.py     # v2.4 Windows DPAPI 本地密钥加密与自动迁移
+├── single_instance.py  # v2.4 Win32 CreateMutexW 全局单实例防多开守卫
+├── logger.py           # v2.4 滚动持久化日志（兼容 --noconsole 打包排查）
+├── history_store.py    # v2.4 线程安全改写历史记录本地存储（最近 50 条）
+├── history_window.py   # v2.4 改写历史可视化面板（搜索 / 双栏对照 / 一键复制）
 ├── autostart.py        # v2.2 Windows 开机自启动管理（当前用户注册表 Run 项）
 ├── clipboard_guard.py  # v2.3 全格式无损剪贴板快照保护（Win32 ctypes 白名单格式）
 ├── uia_bridge.py       # v2.3 Windows 原生 UIA 直读直写（含写后读回校验）
 ├── settings_window.py  # 可视化设置中心（双标签页：AI/快捷键/UIA + 背景记忆/风格/自启）
 ├── window_guard.py     # 前台窗口检测与切窗 HWND 防误贴保护
 ├── ui_feedback.py      # 视觉交互层：Pillow 动态托盘图标绘制 + 无焦点圆角 Toast 管理器
+├── assets/
+│   └── app.ico         # v2.4 多分辨率蓝白星光应用图标
+├── scripts/
+│   └── generate_icon.py# v2.4 图标生成脚本
+├── tests/
+│   └── test_core.py    # v2.4 核心单元测试套件（标准库 unittest）
 ├── eval/
 │   ├── dataset.json    # 36 条自动化评测集（30 正向口语 + 6 边界防误触负样本）
 │   ├── benchmark.py    # 量化评测脚本（--mode local / full / --judge）
 │   └── report.md       # 最新实测 Benchmark 报告（脱敏）
+├── .github/workflows/
+│   ├── ci.yml          # v2.4 Push/PR 自动语法检查、单测与本地评测
+│   └── release.yml     # v2.4 打 v* Tag 自动构建带图标 .exe 并发布 Release
+├── LICENSE             # MIT License
 ├── requirements.txt    # Python 依赖清单
 ├── build.ps1           # PyInstaller 单文件打包脚本
 ├── .gitignore          # Git 忽略配置
@@ -158,6 +178,9 @@ doubao-prompt-enhancer/
 * **切窗 HWND 防误贴（v2.3）**：触发瞬间记录前台窗口句柄，改写完成准备回填前再次比对；若期间切窗则取消自动粘贴并将结果留存剪贴板，防止贴错软件。
 * **剪贴板全格式无损保护（v2.3）**：使用 Win32 API 备份白名单安全格式（纯文本、截图 `CF_DIB/CF_DIBV5/PNG`、文件列表 `CF_HDROP`、HTML/RTF 富文本），解决 `pyperclip` 覆盖丢失截图/文件的问题。
 * **Windows 原生 UIA 直读直写（v2.3）**：零新增依赖调用 `IUIAutomation` COM 直读直写焦点编辑框并做写后读回校验，兼容控件全程零剪贴板操作，不兼容时自动无缝回落（可在设置中心开关 `prefer_uia`）。
+* **单实例互斥锁 + 滚动日志 + DPAPI 密钥加密（v2.4）**：`CreateMutexW` 防止双击多开冲突；`RotatingFileHandler` 将运行日志与未捕获异常落盘至 `logs/app.log`（托盘一键打开日志目录）；`config.json` 中的 `api_key` 使用 Windows DPAPI 加密存储（`dpapi:...`）并自动静默迁移旧明文配置。
+* **改写历史记录面板（v2.4）**：本地保存最近 50 条原话与改写结果（`history.json`），支持关键词实时搜索、双栏对照、一键复制与删除。
+* **开源工程化与 CI/CD（v2.4）**：内置 `MIT LICENSE`、多分辨率蓝白星光 `.ico` 图标、`tests/test_core.py` 单元测试，以及 GitHub Actions CI 自动验证与打 `v*` Tag 自动打包发版。
 * **前台窗口检测**：开启「仅在指定窗口激活时响应热键」后，仅豆包窗口激活才响应，杜绝跨软件误触。
 
 ### 配置方法
@@ -213,5 +236,6 @@ python eval/benchmark.py --mode full --judge --judge-limit 10
 * **v2.1（已完成）**：可视化设置窗口、一键测试连接、配置免重启热重载、`Alt + Z` 一键还原原话与自定义快捷键。
 * **v2.2（已完成）**：个人/家庭背景记忆（User Profile）、3 种改写风格一键切换、Windows 开机自启动与自动化量化评测体系（`eval/`）。
 * **v2.3（已完成）**：切窗 HWND 防误贴保护、全格式剪贴板无损快照保护（文本/截图/文件/富文本）、Windows 原生 UIA 直读直写（含写后校验与自动回落）。
+* **v2.4（已完成）**：单实例互斥锁、滚动日志落盘、API Key 本地 DPAPI 加密与自动迁移、改写历史记录面板、自定义 `.ico` 图标、`MIT LICENSE`、`unittest` 套件与 GitHub Actions CI/CD。
 * **v3.0（豆包生态深度集成）**：
   * 探索结合豆包开放平台的 **MCP（Model Context Protocol）协议** 与**对话内问询卡片（Widget）**，将个人高频场景偏好与增强策略扩展至多端云同步。

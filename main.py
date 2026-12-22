@@ -1,11 +1,12 @@
 """
-豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.3
+豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.4
 端云协同双引擎 + 可视化设置热重载 + 个人背景记忆 + 改写风格切换 + 开机自启动
 + 切窗 HWND 防误贴 + 全格式剪贴板无损快照保护 + Windows 原生 UIA 直读直写
++ 单实例互斥锁 + 滚动日志落盘 + API Key DPAPI 本地加密 + 改写历史记录面板
 
 线程架构：
-- 主线程：隐藏 tkinter 事件循环（ToastManager），安全渲染 Toast 提示与设置中心窗口
-- 托盘线程：pystray 系统托盘（含改写风格子菜单与开机自启动开关）
+- 主线程：隐藏 tkinter 事件循环（ToastManager），安全渲染 Toast 提示、设置中心与历史面板
+- 托盘线程：pystray 系统托盘（含改写风格子菜单、历史记录、日志目录与开机自启动开关）
 - 工作线程：热键触发后完成 UIA直读/剪贴板快照读取 -> 改写/还原 -> 切窗校验 -> UIA直写/回填 -> 无损恢复剪贴板
 """
 
@@ -25,8 +26,12 @@ from clipboard_guard import (
     set_clipboard_text,
 )
 from config import STYLE_OPTIONS, get_config_path, get_style_info, load_config, save_config
+from history_store import append_history
+from history_window import HistoryDialog
 from llm_rewriter import LLMRewriter
+from logger import get_log_dir, get_logger, setup_logging
 from settings_window import SettingsDialog
+from single_instance import SingleInstanceGuard, notify_already_running
 from templates import build_enhanced_prompt, should_enhance
 from ui_feedback import ToastManager, create_tray_icon_image
 from uia_bridge import try_read_focused_text, try_write_focused_text
@@ -36,6 +41,8 @@ from window_guard import (
     is_same_foreground_window,
     is_target_window_active,
 )
+
+logger = get_logger()
 
 
 def _release_hotkey_keys(hotkey: str) -> None:
@@ -51,7 +58,7 @@ def _release_hotkey_keys(hotkey: str) -> None:
 
 
 class DoubaoEnhancerApp:
-    """插件主控应用，统一协调热键监听、托盘菜单、改写引擎、设置窗口与 Toast 提示。"""
+    """插件主控应用，统一协调热键监听、托盘菜单、改写引擎、设置窗口、历史记录与 Toast 提示。"""
 
     def __init__(self) -> None:
         self.enabled: bool = True
@@ -66,16 +73,17 @@ class DoubaoEnhancerApp:
         self._last_original: str = ""  # 上一次原始输入，用于 Alt+Z 一键还原
         self._last_output: str = ""    # 上一次回填内容，防止对 AI 改写结果重复增强
         self._settings_dialog: Optional[SettingsDialog] = None
+        self._history_dialog: Optional[HistoryDialog] = None
 
     # ------------------------------------------------------------------
-    # 核心提示词增强链路（v2.3：UIA 优先 + 切窗防误贴 + 全格式剪贴板无损保护）
+    # 核心提示词增强链路（v2.4：UIA 优先 + 切窗防误贴 + 全格式无损快照 + 历史入库）
     # ------------------------------------------------------------------
     def _enhance_prompt(self) -> None:
         if not self.enabled:
             return
 
         if not self._enhance_lock.acquire(blocking=False):
-            print("[跳过] 上一次操作尚未完成，忽略重复触发。")
+            logger.info("[跳过] 上一次操作尚未完成，忽略重复触发。")
             return
 
         snapshot: Optional[ClipboardSnapshot] = None
@@ -119,15 +127,16 @@ class DoubaoEnhancerApp:
             # 4. 防误触与边界校验
             allowed, reason = should_enhance(raw_text)
             if not allowed:
-                print(f"[跳过] {reason}")
+                logger.info(f"[跳过] {reason}")
                 return
             if self._last_output and raw_text.strip() == self._last_output.strip():
-                print("[跳过] 内容为上一次增强结果，防止重复增强")
+                logger.info("[跳过] 内容为上一次增强结果，防止重复增强")
                 return
 
             # 5. 读取当前风格与背景记忆，执行本地意图识别（兼作 AI 提示与降级兜底）
             cleaned_text = raw_text.strip()
             style = str(self._config.get("style", "plain"))
+            _, style_label, _, _ = get_style_info(style)
             active_profile = (
                 str(self._config.get("user_profile", ""))
                 if self._config.get("profile_enabled", False)
@@ -157,16 +166,27 @@ class DoubaoEnhancerApp:
                     cost_info = f" ({time.time() - started:.1f}s)"
                 except Exception as exc:
                     engine = "本地规则（AI 降级）"
-                    print(f"[降级] 云端改写失败，已切换本地规则: {exc}")
+                    logger.warning(f"[降级] 云端改写失败，已切换本地规则: {exc}")
 
-            # 6. 切窗防误贴检查（#1）：若等待 AI 改写期间用户切换了窗口，绝不盲目粘贴覆盖新窗口
+            # 6. 切窗防误贴检查：若等待 AI 改写期间用户切换了窗口，绝不盲目粘贴覆盖新窗口
             if not is_same_foreground_window(origin_hwnd):
                 self._last_original = cleaned_text
                 self._last_output = enhanced_text
                 set_clipboard_text(enhanced_text)
                 preserve_result_in_clipboard = True
+                try:
+                    append_history(
+                        cleaned_text,
+                        enhanced_text,
+                        scene_name,
+                        engine,
+                        style_label,
+                        f"{read_channel}->剪贴板(防误贴)",
+                    )
+                except Exception as exc:
+                    logger.warning(f"[历史] 写入历史记录失败: {exc}")
                 self._toast.show("⚠️ 检测到已切换窗口，已取消自动粘贴（结果已复制，可直接 Ctrl+V）")
-                print(
+                logger.info(
                     f"[防误贴] 窗口已切换（原：{origin_title or origin_hwnd}），"
                     f"已中止自动回填并将改写结果暂存剪贴板。"
                 )
@@ -180,7 +200,6 @@ class DoubaoEnhancerApp:
                     write_channel = "UIA"
 
             if not uia_write_ok:
-                # 若读取走了 UIA 尚未拍摄剪贴板快照，回落前务必先拍全格式快照保护截图/文件/富文本
                 if snapshot is None:
                     snapshot = ClipboardSnapshot.capture()
                 set_clipboard_text(enhanced_text)
@@ -191,10 +210,21 @@ class DoubaoEnhancerApp:
                 keyboard.send("ctrl+v")
                 write_channel = "剪贴板"
 
-            # 8. 记录原文与结果，支持 Alt+Z 一键还原
+            # 8. 记录原文、结果与历史记录
             self._last_original = cleaned_text
             self._last_output = enhanced_text
-            _, style_label, _, _ = get_style_info(style)
+            try:
+                append_history(
+                    cleaned_text,
+                    enhanced_text,
+                    scene_name,
+                    engine,
+                    style_label,
+                    f"{read_channel}->{write_channel}",
+                )
+            except Exception as exc:
+                logger.warning(f"[历史] 写入历史记录失败: {exc}")
+
             self._toast.show(
                 f"✨ {engine}{cost_info} ·【{scene_name}】({style_label} · {self._undo_hotkey.upper()} 还原)"
             )
@@ -202,14 +232,14 @@ class DoubaoEnhancerApp:
             tag_info = f" | 标签：{','.join(tags)}" if tags else ""
             mem_info = " | 记忆：开" if active_profile.strip() else ""
             preview = cleaned_text.replace("\n", " ")[:28]
-            print(
+            logger.info(
                 f"[成功] 引擎：{engine}{cost_info} | 通道：{read_channel}->{write_channel} | "
                 f"场景：【{scene_name}】({scene_id}) | 风格：{style_label}{mem_info}{tag_info} | "
                 f"原句：{preview}{'...' if len(cleaned_text) > 28 else ''}"
             )
 
-        except Exception as exc:
-            print(f"[错误] 执行提示词增强时发生异常: {exc}")
+        except Exception:
+            logger.exception("[错误] 执行提示词增强时发生异常")
 
         finally:
             if snapshot is not None and not preserve_result_in_clipboard:
@@ -217,11 +247,11 @@ class DoubaoEnhancerApp:
                 try:
                     snapshot.restore()
                 except Exception as exc:
-                    print(f"[警告] 无损恢复剪贴板失败: {exc}")
+                    logger.warning(f"[警告] 无损恢复剪贴板失败: {exc}")
             self._enhance_lock.release()
 
     # ------------------------------------------------------------------
-    # 一键还原原话（默认 Alt + Z，同样支持 UIA 优先与全格式剪贴板无损保护）
+    # 一键还原原话（默认 Alt + Z，支持 UIA 优先与全格式剪贴板无损保护）
     # ------------------------------------------------------------------
     def _undo_last_enhance(self) -> None:
         if not self.enabled:
@@ -229,11 +259,11 @@ class DoubaoEnhancerApp:
 
         if not self._last_original:
             self._toast.show("⚠️ 暂无可还原的上一次输入")
-            print("[跳过] 暂无可还原的上一次原始输入。")
+            logger.info("[跳过] 暂无可还原的上一次原始输入。")
             return
 
         if not self._enhance_lock.acquire(blocking=False):
-            print("[跳过] 上一次操作尚未完成，忽略还原触发。")
+            logger.info("[跳过] 上一次操作尚未完成，忽略还原触发。")
             return
 
         snapshot: Optional[ClipboardSnapshot] = None
@@ -272,13 +302,13 @@ class DoubaoEnhancerApp:
             self._last_output = ""
             self._toast.show("↩️ 已还原为上一次原始输入")
             preview = self._last_original.replace("\n", " ")[:28]
-            print(
+            logger.info(
                 f"[还原] 通道：{write_channel} | 已恢复原句："
                 f"{preview}{'...' if len(self._last_original) > 28 else ''}"
             )
 
-        except Exception as exc:
-            print(f"[错误] 执行撤销还原时发生异常: {exc}")
+        except Exception:
+            logger.exception("[错误] 执行撤销还原时发生异常")
 
         finally:
             if snapshot is not None and not preserve_result_in_clipboard:
@@ -286,7 +316,7 @@ class DoubaoEnhancerApp:
                 try:
                     snapshot.restore()
                 except Exception as exc:
-                    print(f"[警告] 恢复剪贴板失败: {exc}")
+                    logger.warning(f"[警告] 恢复剪贴板失败: {exc}")
             self._enhance_lock.release()
 
     def _passes_window_guard(self) -> bool:
@@ -299,12 +329,12 @@ class DoubaoEnhancerApp:
     def _on_hotkey_triggered(self) -> None:
         if not self.enabled or not self._passes_window_guard():
             return
-        threading.Thread(target=self._enhance_prompt, daemon=True).start()
+        threading.Thread(target=self._enhance_prompt, daemon=True, name="EnhanceWorker").start()
 
     def _on_undo_triggered(self) -> None:
         if not self.enabled or not self._passes_window_guard():
             return
-        threading.Thread(target=self._undo_last_enhance, daemon=True).start()
+        threading.Thread(target=self._undo_last_enhance, daemon=True, name="UndoWorker").start()
 
     # ------------------------------------------------------------------
     # 热键注册与免重启热重载
@@ -348,7 +378,7 @@ class DoubaoEnhancerApp:
             self._tray_icon.title = f"豆包意图增强器 ({self._hotkey.upper()})"
             self._tray_icon.update_menu()
 
-        print(
+        logger.info(
             f"[热重载] 配置已生效 | {self._get_engine_label()} | "
             f"UIA优先：{'开' if self._config.get('prefer_uia', True) else '关'} | "
             f"增强：{self._hotkey.upper()} | 还原：{self._undo_hotkey.upper()}"
@@ -399,21 +429,21 @@ class DoubaoEnhancerApp:
         try:
             saved = save_config(updated)
         except OSError as exc:
-            print(f"[警告] 保存风格配置失败: {exc}")
+            logger.warning(f"[警告] 保存风格配置失败: {exc}")
             self._toast.show(f"❌ 风格切换保存失败：{exc}")
             return
 
         self._config = saved
         self._llm = LLMRewriter(self._config)
         icon.update_menu()
-        print(f"[风格] 已切换为：【{style_label}】({style_id})")
+        logger.info(f"[风格] 已切换为：【{style_label}】({style_id})")
         self._toast.show(f"✨ 已切换风格：【{style_label}】")
 
     def _toggle_autostart(self, icon: pystray.Icon, _item) -> None:
         target = not is_autostart_enabled()
         ok, err = set_autostart(target)
         if not ok:
-            print(f"[警告] {err}")
+            logger.warning(f"[警告] {err}")
             self._toast.show(f"❌ {err}")
             return
 
@@ -422,18 +452,17 @@ class DoubaoEnhancerApp:
         try:
             self._config = save_config(updated)
         except OSError as exc:
-            print(f"[警告] 同步开机自启动配置到 config.json 失败: {exc}")
+            logger.warning(f"[警告] 同步开机自启动配置到 config.json 失败: {exc}")
 
         icon.update_menu()
         if target:
-            print("[系统] 已开启开机自启动。")
+            logger.info("[系统] 已开启开机自启动。")
             self._toast.show("✅ 已开启开机自启动")
         else:
-            print("[系统] 已关闭开机自启动。")
+            logger.info("[系统] 已关闭开机自启动。")
             self._toast.show("已关闭开机自启动")
 
     def _open_settings(self, _icon=None, _item=None) -> None:
-        """通过主线程调度打开可视化设置窗口。"""
         def _launch(root) -> None:
             if self._settings_dialog is not None:
                 self._settings_dialog._config = dict(self._config)
@@ -448,25 +477,42 @@ class DoubaoEnhancerApp:
 
         self._toast.dispatch(_launch)
 
+    def _open_history(self, _icon=None, _item=None) -> None:
+        def _launch(root) -> None:
+            if self._history_dialog is None:
+                self._history_dialog = HistoryDialog(
+                    root=root,
+                    on_copy_notify=self._toast.show,
+                )
+            self._history_dialog.open()
+
+        self._toast.dispatch(_launch)
+
     def _open_config_file(self, _icon=None, _item=None) -> None:
         try:
             os.startfile(get_config_path())
         except Exception as exc:
-            print(f"[警告] 无法打开配置文件: {exc}")
+            logger.warning(f"[警告] 无法打开配置文件: {exc}")
+
+    def _open_log_dir(self, _icon=None, _item=None) -> None:
+        try:
+            os.startfile(get_log_dir())
+        except Exception as exc:
+            logger.warning(f"[警告] 无法打开日志目录: {exc}")
 
     def _toggle_enabled(self, icon: pystray.Icon, _item) -> None:
         self.enabled = not self.enabled
         icon.icon = create_tray_icon_image(enabled=self.enabled)
         icon.update_menu()
         if self.enabled:
-            print("[状态] 快捷键监听已恢复。")
+            logger.info("[状态] 快捷键监听已恢复。")
             self._toast.show(f"✅ 豆包意图增强器已恢复 ({self._hotkey.upper()})")
         else:
-            print("[状态] 快捷键监听已暂停。")
+            logger.info("[状态] 快捷键监听已暂停。")
             self._toast.show("⏸️ 豆包意图增强器已暂停")
 
     def _exit_app(self, icon: pystray.Icon, _item=None) -> None:
-        print("[退出] 正在释放热键与系统托盘...")
+        logger.info("[退出] 正在释放热键与系统托盘...")
         self.enabled = False
         self._unhook_hotkeys()
         try:
@@ -493,6 +539,7 @@ class DoubaoEnhancerApp:
             pystray.MenuItem(self._get_engine_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("设置...（API Key / 背景记忆 / 快捷键）", self._open_settings),
+            pystray.MenuItem("历史记录...", self._open_history),
             pystray.MenuItem("改写风格", style_menu),
             pystray.MenuItem(
                 "开机自启动",
@@ -500,6 +547,7 @@ class DoubaoEnhancerApp:
                 checked=lambda _item: is_autostart_enabled(),
             ),
             pystray.MenuItem("打开配置文件 (config.json)", self._open_config_file),
+            pystray.MenuItem("打开日志目录", self._open_log_dir),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(self._get_toggle_label, self._toggle_enabled),
             pystray.MenuItem("退出程序", self._exit_app),
@@ -516,34 +564,32 @@ class DoubaoEnhancerApp:
     # 启动入口
     # ------------------------------------------------------------------
     def run(self) -> None:
-        print("=" * 64)
-        print("  豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.3")
-        print("=" * 64)
-        print(f"[引擎] {self._get_engine_label()}")
-        print(
-            f"[交互] UIA 直读直写：{'开启（不兼容自动回落）' if self._config.get('prefer_uia', True) else '关闭'} | "
-            f"切窗防误贴：开启 | 剪贴板全格式无损保护：开启"
+        logger.info("=" * 56)
+        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.4 启动")
+        logger.info(f"[引擎] {self._get_engine_label()}")
+        logger.info(
+            f"[交互] UIA 直读直写：{'开' if self._config.get('prefer_uia', True) else '关'} | "
+            f"切窗防误贴：开 | 剪贴板全格式无损保护：开 | DPAPI 加密：开"
         )
-        print(
-            f"[启动] 增强快捷键：{self._hotkey.upper()} | "
-            f"还原快捷键：{self._undo_hotkey.upper()} | 系统托盘图标已就绪"
+        logger.info(
+            f"[快捷键] 增强：{self._hotkey.upper()} | 还原：{self._undo_hotkey.upper()} | "
+            f"配置：{get_config_path()} | 日志：{get_log_dir()}"
         )
-        print(f"[配置] {get_config_path()}\n")
 
         ok, err = self._register_hotkeys(self._hotkey, self._undo_hotkey)
         if not ok:
-            print(f"[警告] {err}，已回退默认快捷键 alt+q / alt+z")
+            logger.warning(f"{err}，已回退默认快捷键 alt+q / alt+z")
             self._register_hotkeys("alt+q", "alt+z")
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v2.3 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v2.4 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
 
         try:
             self._toast.run()
         except KeyboardInterrupt:
-            print("\n[退出] 收到终端中断信号，正在清理...")
+            logger.info("[退出] 收到终端中断信号，正在清理...")
         finally:
             self._unhook_hotkeys()
             if self._tray_icon is not None:
@@ -551,11 +597,21 @@ class DoubaoEnhancerApp:
                     self._tray_icon.stop()
                 except Exception:
                     pass
-            print("[退出] 已安全退出程序。")
+            logger.info("[退出] 已安全退出程序。")
 
 
 def main() -> None:
-    DoubaoEnhancerApp().run()
+    setup_logging()
+    guard = SingleInstanceGuard()
+    if not guard.acquire():
+        logger.info("[单实例] 检测到已有实例在运行，本次启动自动退出。")
+        notify_already_running()
+        return
+
+    try:
+        DoubaoEnhancerApp().run()
+    finally:
+        guard.release()
 
 
 if __name__ == "__main__":
