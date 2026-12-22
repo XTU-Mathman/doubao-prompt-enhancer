@@ -1,10 +1,10 @@
 """
-云端 LLM 语义改写引擎（v2.2 L1 主引擎）
+云端 LLM 语义改写引擎（v2.5 L1 主引擎）
 
 - 仅依赖标准库 urllib，调用任意 OpenAI 兼容 /chat/completions 接口
 - 内置熔断器：连续失败达到阈值后，在冷却期内直接跳过云端，交由本地规则引擎兜底
-- 支持改写风格切换（长辈大白话 / 精简高效 / 详细步骤）与按需融入用户背景记忆
-- 支持返回耗时与 token 用量元数据（供量化评测 benchmark 使用）
+- v2.5 精简版 SYSTEM_PROMPT（较旧版压缩 >60%），在保留无幻觉/不作答/防串味硬约束前提下降低 Token 与延迟
+- 保留 LEGACY_SYSTEM_PROMPT 供 eval/benchmark.py 做同模型 A/B 压缩对比
 """
 
 import json
@@ -16,7 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from config import get_style_info
 
-SYSTEM_PROMPT = (
+# v2.2 旧版冗长提示词（保留仅用于 benchmark --ab-prompt A/B 对比）
+LEGACY_SYSTEM_PROMPT = (
     "你是“提示词改写助手”。用户会给你一句发给 AI 聊天助手的口语化短问题，"
     "你的任务是把它改写成一条更清晰、更完整、更容易得到好回答的提问，然后只输出改写后的提问本身。\n"
     "规则：\n"
@@ -29,6 +30,15 @@ SYSTEM_PROMPT = (
     "5. 如果提供了【本地识别提示】，把对象、紧迫度等信息自然融入，但不要生硬复述标签；\n"
     "6. 如果提供了【用户固定背景】，仅当背景信息与当前问题直接相关时才自然融入提问；与当前问题无关的背景一律忽略，严禁生硬塞入；\n"
     "7. 【偏好风格】是让你转述给下游 AI 的回答要求，而不是让你自己照做；总长度控制在原话长度的 3 倍以内且不超过 120 字；宁可简短，也不要啰嗦堆砌。"
+)
+
+# v2.5 精简版系统提示词（较旧版压缩 ~55%，同时保留对象忠实/禁代答/逐项相关性判断）
+SYSTEM_PROMPT = (
+    "你是提问改写器，不是问答助手。只输出改写后的第一人称提问，绝不输出答案、步骤、建议或解释：\n"
+    "1. 完整保留原句中的人物、症状、物体和核心疑问，严禁擅自臆测病因或编造细节；缺信息则写“请先按常见情况回答”；\n"
+    "2. 自然口语、禁用八股模板，按题型只提1~2条给目标AI的输出要求（如先给结论/分步骤/给文案）；\n"
+    "3. 风格要求仅转述给目标AI；背景中的每一项单独判断，仅当与本问题直接相关时才融入，无关项严禁带入；\n"
+    "4. 长度不超过原句3倍且不超过120字，不加引号或前缀。"
 )
 
 
@@ -87,20 +97,23 @@ class LLMRewriter:
 
         hints: List[str] = []
         if scene_name and scene_name != "日常贴心解答":
-            hints.append(f"场景：{scene_name}")
+            hints.append(scene_name)
         if tags:
-            hints.append("特征：" + "、".join(tags))
+            hints.append("、".join(tags))
         if hints:
-            parts.append(f"【本地识别提示】{'；'.join(hints)}")
+            parts.append(f"提示:{'；'.join(hints)}")
 
         _, style_label, style_desc, _ = get_style_info(style)
-        parts.append(f"【偏好风格】{style_label}（{style_desc}）")
+        parts.append(f"风格:{style_label}({style_desc})")
 
         clean_profile = str(user_profile or "").strip()
         if clean_profile:
-            parts.append(f"【用户固定背景（仅与本问题相关时融入）】\n{clean_profile}")
+            compact_profile = "；".join(
+                line.strip() for line in clean_profile.splitlines() if line.strip()
+            )
+            parts.append(f"背景(仅相关时融入):{compact_profile}")
 
-        parts.append(f"【用户原话】{text}")
+        parts.append(f"原句:{text}")
         return "\n".join(parts)
 
     def rewrite_with_meta(
@@ -110,6 +123,7 @@ class LLMRewriter:
         tags: Optional[List[str]] = None,
         style: Optional[str] = None,
         user_profile: Optional[str] = None,
+        system_prompt: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """
         调用云端模型改写，返回 (改写文本, 元数据字典)。
@@ -131,11 +145,12 @@ class LLMRewriter:
                 else ""
             )
 
+        sys_prompt = system_prompt if system_prompt is not None else SYSTEM_PROMPT
         url = str(self.config["base_url"]).rstrip("/") + "/chat/completions"
         payload = {
             "model": self.config["model"],
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": sys_prompt},
                 {
                     "role": "user",
                     "content": self._build_user_message(
@@ -196,9 +211,15 @@ class LLMRewriter:
         tags: Optional[List[str]] = None,
         style: Optional[str] = None,
         user_profile: Optional[str] = None,
+        system_prompt: Optional[str] = None,
     ) -> str:
         """调用云端模型改写，返回改写文本（向后兼容旧签名）。"""
         result, _ = self.rewrite_with_meta(
-            text, scene_name=scene_name, tags=tags, style=style, user_profile=user_profile
+            text,
+            scene_name=scene_name,
+            tags=tags,
+            style=style,
+            user_profile=user_profile,
+            system_prompt=system_prompt,
         )
         return result

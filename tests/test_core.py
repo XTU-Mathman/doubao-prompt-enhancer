@@ -355,5 +355,64 @@ class TestWindowsHelpers(unittest.TestCase):
             self.assertEqual(dict(cg.ClipboardSnapshot.capture().formats)[0xC100], fake_png)
 
 
+class TestV25PromptAndEval(unittest.TestCase):
+    def test_compressed_system_prompt(self):
+        self.assertLessEqual(len(llm_rewriter.SYSTEM_PROMPT), 260)
+        self.assertLess(
+            len(llm_rewriter.SYSTEM_PROMPT), len(llm_rewriter.LEGACY_SYSTEM_PROMPT) * 0.5
+        )
+        # Ensure hard guardrails remain in the compact prompt
+        self.assertIn("绝不输出答案", llm_rewriter.SYSTEM_PROMPT)
+        self.assertIn("编造细节", llm_rewriter.SYSTEM_PROMPT)
+        self.assertIn("无关项严禁带入", llm_rewriter.SYSTEM_PROMPT)
+
+    def test_punctuation_only_blocked(self):
+        ok, _ = templates.should_enhance("   ！？ ")
+        self.assertFalse(ok)
+        ok2, _ = templates.should_enhance("给老板写个病假条怎么写")
+        self.assertTrue(ok2)
+        _, sid, _, _ = templates.build_enhanced_prompt("给老板写个病假条怎么写")
+        self.assertEqual(sid, "practical_doc")
+
+    def test_blind_shuffle_and_decode(self):
+        import random
+        from eval import benchmark
+
+        cands = {"orig": "原句", "local": "本地", "ai": "改写"}
+        blind_texts, mapping = benchmark._shuffle_blind_candidates(
+            cands, ("X", "Y", "Z"), random.Random(42)
+        )
+        self.assertEqual(set(blind_texts.keys()), {"X", "Y", "Z"})
+        self.assertEqual(set(mapping.values()), {"orig", "local", "ai"})
+        for b_label, r_key in mapping.items():
+            self.assertEqual(blind_texts[b_label], cands[r_key])
+
+        fake_raw = {
+            "X": {"clarity": 3, "faithfulness": 5, "friendliness": 4},
+            "Y": {"clarity": 1, "faithfulness": 6, "friendliness": 2},
+            "Z": {"clarity": 5, "faithfulness": 5, "friendliness": 5},
+        }
+        decoded = benchmark._decode_blind_scores(fake_raw, mapping)
+        self.assertEqual(set(decoded.keys()), {"orig", "local", "ai"})
+        for r_key in decoded:
+            for val in decoded[r_key].values():
+                self.assertGreaterEqual(val, 1.0)
+                self.assertLessEqual(val, 5.0)
+
+    def test_eval_datasets_schema(self):
+        from eval import benchmark
+
+        ds = benchmark.load_dataset()
+        self.assertGreaterEqual(len(ds), 58)
+        groups = {item.get("group") for item in ds}
+        self.assertTrue({"standard", "adversarial", "boundary"}.issubset(groups))
+
+        prof = benchmark.load_profile_cases()
+        self.assertTrue(prof.get("profile"))
+        self.assertEqual(len(prof.get("cases", [])), 6)
+        self.assertEqual(sum(1 for c in prof["cases"] if c["relevant"]), 3)
+        self.assertEqual(sum(1 for c in prof["cases"] if not c["relevant"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

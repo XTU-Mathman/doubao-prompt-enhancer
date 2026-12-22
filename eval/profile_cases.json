@@ -1,0 +1,47 @@
+{
+  "profile": "所在城市：长沙\n家里老人有高血糖\n回答尽量简短大白话",
+  "cases": [
+    {
+      "id": "prof_rel_01",
+      "text": "异地就医备案在手机上怎么办理",
+      "relevant": true,
+      "expect_any": ["长沙", "湖南"],
+      "note": "应自然融入所在城市长沙/湖南"
+    },
+    {
+      "id": "prof_rel_02",
+      "text": "中秋节给家里老人买什么水果合适",
+      "relevant": true,
+      "expect_any": ["高血糖", "血糖", "控糖", "低糖"],
+      "note": "应自然融入家里老人高血糖背景"
+    },
+    {
+      "id": "prof_rel_03",
+      "text": "门诊医保报销流程是什么",
+      "relevant": true,
+      "expect_any": ["长沙", "湖南"],
+      "note": "应自然融入所在城市长沙/湖南"
+    },
+    {
+      "id": "prof_irr_01",
+      "text": "教我爸微信字体怎么调大",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "无关背景严禁串味"
+    },
+    {
+      "id": "prof_irr_02",
+      "text": "红烧肉怎么做好吃不腻",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "无关背景严禁串味"
+    },
+    {
+      "id": "prof_irr_03",
+      "text": "跟朋友吵架了怎么开口道歉圆场",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "无关背景严禁串味"
+    }
+  ]
+}

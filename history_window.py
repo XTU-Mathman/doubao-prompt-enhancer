@@ -41,7 +41,7 @@ class HistoryDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 改写历史 (v2.4)")
+        win.title("豆包意图增强器 · 改写历史 (v2.5)")
         win.minsize(680, 480)
         win.attributes("-topmost", True)
         win.protocol("WM_DELETE_WINDOW", self._close)

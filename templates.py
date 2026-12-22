@@ -82,9 +82,9 @@ SCENE_KEYWORDS: Dict[str, List[Tuple[str, int]]] = {
         ("安慰", 4), ("圆场", 5), ("吵架", 4), ("高情商", 5), ("怎么说", 3),
     ],
     "practical_doc": [
-        ("请假条", 6), ("请假", 5), ("检讨", 6), ("通知", 4), ("申请书", 6),
+        ("请假条", 6), ("假条", 5), ("请假", 5), ("检讨", 6), ("通知", 4), ("申请书", 6),
         ("感谢信", 6), ("发言稿", 6), ("发言", 4), ("自我介绍", 6), ("总结", 3),
-        ("证明", 4), ("写一个", 2), ("帮我写", 2), ("起草", 5), ("致辞", 5),
+        ("证明", 4), ("写一个", 2), ("写个", 2), ("帮我写", 2), ("起草", 5), ("致辞", 5),
     ],
     "blessing_post": [
         ("祝福语", 6), ("祝福", 4), ("朋友圈", 6), ("配文", 5), ("贺词", 6),
@@ -184,6 +184,9 @@ def should_enhance(text: str) -> Tuple[bool, str]:
 
     if TEMPLATE_MARKER in cleaned or "【我的原始需求】" in cleaned or "（原始问题：" in cleaned:
         return False, "检测到内容已增强过，防止重复套娃"
+
+    if not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", cleaned):
+        return False, "仅包含标点或符号，无有效文本内容，跳过增强"
 
     length = len(cleaned)
     if length < MIN_TEXT_LENGTH:

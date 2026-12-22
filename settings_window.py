@@ -50,7 +50,7 @@ class SettingsDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 设置中心 (v2.4)")
+        win.title("豆包意图增强器 · 设置中心 (v2.5)")
         win.minsize(520, 540)
         win.resizable(False, False)
         win.attributes("-topmost", True)
