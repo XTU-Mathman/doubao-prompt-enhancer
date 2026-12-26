@@ -1,5 +1,6 @@
 """
-生成 Doubao Prompt Enhancer 多分辨率 Windows 图标（assets/app.ico）。
+生成 Doubao Prompt Enhancer 多分辨率 Windows 图标（assets/app.ico）
+以及 Chrome / Edge 浏览器扩展图标（extension/icons/icon{16,32,48,128}.png）。
 风格与系统托盘蓝白星光图标保持一致。
 """
 
@@ -9,6 +10,7 @@ from PIL import Image, ImageDraw
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_PATH = os.path.join(PROJECT_ROOT, "assets", "app.ico")
+EXTENSION_ICONS_DIR = os.path.join(PROJECT_ROOT, "extension", "icons")
 
 
 def render_icon(size: int = 256) -> Image.Image:
@@ -62,6 +64,13 @@ def main() -> None:
     sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     icon_img.save(OUTPUT_PATH, format="ICO", sizes=sizes)
     print(f"[图标] 已生成多分辨率图标：{OUTPUT_PATH}")
+
+    os.makedirs(EXTENSION_ICONS_DIR, exist_ok=True)
+    for px in (16, 32, 48, 128):
+        resized = icon_img.resize((px, px), Image.Resampling.LANCZOS)
+        png_path = os.path.join(EXTENSION_ICONS_DIR, f"icon{px}.png")
+        resized.save(png_path, format="PNG")
+    print(f"[图标] 已生成浏览器扩展 PNG 图标：{EXTENSION_ICONS_DIR}")
 
 
 if __name__ == "__main__":

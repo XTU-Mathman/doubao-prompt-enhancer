@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Doubao Prompt Enhancer</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../icons/icon32.png" alt="Logo" class="brand-icon" />
+      <div>
+        <div class="brand-title">豆包提问优化助手</div>
+        <div class="brand-sub">v3.1 · 网页伴生插件</div>
+      </div>
+    </div>
+    <label class="switch" title="全局启用/暂停">
+      <input type="checkbox" id="toggle-enabled" />
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="quick">快捷与偏好</button>
+    <button class="tab-btn" data-tab="ai">AI 接口</button>
+    <button class="tab-btn" data-tab="history">历史记录</button>
+  </nav>
+
+  <main class="content">
+    <!-- Tab 1: 快捷与偏好 -->
+    <section class="tab-panel active" id="tab-quick">
+      <div class="card">
+        <div class="section-title">改写风格</div>
+        <div class="style-grid" id="style-grid">
+          <button type="button" class="style-card" data-style="plain">
+            <div class="style-name">长辈大白话</div>
+            <div class="style-desc">少术语、先给结论</div>
+          </button>
+          <button type="button" class="style-card" data-style="concise">
+            <div class="style-name">精简高效</div>
+            <div class="style-desc">直给要点、不啰嗦</div>
+          </button>
+          <button type="button" class="style-card" data-style="detailed">
+            <div class="style-name">详细步骤</div>
+            <div class="style-desc">分步说明与避坑</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">交互开关</div>
+        <label class="row-toggle">
+          <span>输入框旁显示「✨ 一键优化」悬浮按钮</span>
+          <input type="checkbox" id="toggle-floating" />
+        </label>
+        <label class="row-toggle">
+          <span>启用页内快捷键（Alt+Q 优化 / Alt+Z 撤回）</span>
+          <input type="checkbox" id="toggle-hotkeys" />
+        </label>
+        <label class="row-toggle">
+          <span>仅在豆包网站（doubao.com）生效</span>
+          <input type="checkbox" id="toggle-only-doubao" />
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <div class="section-title" style="margin-bottom: 0;">个人 / 家庭背景记忆</div>
+          <label class="inline-check">
+            <input type="checkbox" id="toggle-profile" />
+            <span>启用</span>
+          </label>
+        </div>
+        <textarea
+          id="input-profile"
+          rows="3"
+          maxlength="300"
+          placeholder="例如：家里有65岁老人血糖偏高；居住在杭州；喜欢分点简短回答（仅当问题相关时才会融入）"
+        ></textarea>
+        <div class="hint-row">
+          <span>仅本地保存，不上传无关网站</span>
+          <span id="profile-count">0 / 300</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: AI 接口 -->
+    <section class="tab-panel" id="tab-ai">
+      <div class="card">
+        <label class="row-toggle" style="margin-bottom: 10px;">
+          <span>启用 AI 云端/本地模型改写（关闭或留空 Key 自动用本地规则）</span>
+          <input type="checkbox" id="toggle-llm" />
+        </label>
+
+        <div class="field">
+          <label for="select-preset">快捷厂商预设</label>
+          <select id="select-preset"></select>
+        </div>
+
+        <div class="field">
+          <label for="input-base-url">Base URL（OpenAI 兼容地址）</label>
+          <input type="url" id="input-base-url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+        </div>
+
+        <div class="field">
+          <label for="input-api-key">API Key（本地 Ollama 可留空）</label>
+          <div class="key-wrap">
+            <input type="password" id="input-api-key" placeholder="sk-..." autocomplete="off" />
+            <button type="button" class="mini-btn" id="btn-toggle-key">显示</button>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field" style="flex: 2;">
+            <label for="input-model">模型名称</label>
+            <input type="text" id="input-model" placeholder="qwen-flash" />
+          </div>
+          <div class="field" style="flex: 1;">
+            <label for="input-timeout">超时 (秒)</label>
+            <input type="number" id="input-timeout" min="1.5" max="30" step="0.5" value="5" />
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button type="button" class="btn-secondary" id="btn-test">测试连接</button>
+          <button type="button" class="btn-primary" id="btn-save-ai">保存配置</button>
+        </div>
+        <div class="status-box" id="test-result" hidden></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 历史记录 -->
+    <section class="tab-panel" id="tab-history">
+      <div class="history-toolbar">
+        <input type="search" id="history-search" placeholder="搜索原话、改写结果或场景..." />
+        <button type="button" class="mini-btn danger" id="btn-clear-history">清空</button>
+      </div>
+      <div class="history-list" id="history-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="status-bar">就绪 · 改写结果仅存在本机浏览器</span>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

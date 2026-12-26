@@ -153,9 +153,18 @@ doubao-prompt-enhancer/
 │   ├── handlers.py         # 5 Tools / 3 Resources / 2 Prompts 核心处理器
 │   ├── server.py           # JSON-RPC 2.0 分发与纯净 stdio 传输循环
 │   └── README.md           # Cursor / Claude Desktop 接入指南
+├── extension/              # v3.1 Chrome / Edge 浏览器扩展（Manifest V3，零构建开箱即用）
+│   ├── manifest.json       # MV3 清单（豆包及主流网页 AI 自动挂载）
+│   ├── background.js       # Service Worker（L1 云端/Ollama + L2 本地规则双引擎）
+│   ├── core/               # 引擎核心（配置预设、12 场景本地路由、OpenAI 兼容客户端）
+│   ├── content/            # 输入框 DOM 适配器 + Shadow DOM 悬浮按钮与防错覆写守卫
+│   ├── popup/              # 三标签可视化弹窗（风格/开关/画像 + AI 接口 + 历史记录）
+│   ├── icons/              # 16/32/48/128 PNG 图标
+│   └── README.md           # 1 分钟加载安装与隐私权限说明
 ├── tests/
 │   ├── test_core.py        # 核心模块单元测试（标准库 unittest）
-│   └── test_mcp_server.py  # v3.0 MCP 协议单测与真实子进程 stdio 端到端测试
+│   ├── test_mcp_server.py  # v3.0 MCP 协议单测与真实子进程 stdio 端到端测试
+│   └── test_extension.mjs  # v3.1 浏览器扩展核心引擎、DOM 适配与清单自动化测试（node --test）
 ├── eval/
 │   ├── dataset.json        # 58 条评测集（30 标准 + 18 对抗口语 + 10 边界负样本）
 │   ├── profile_cases.json  # v2.5 6 条背景记忆防串味专项测试集
@@ -291,7 +300,20 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 
 ---
 
-## 九、 演进历程与后续规划（Roadmap）
+## 九、 v3.1 Chrome / Edge 浏览器扩展（Manifest V3）
+
+面向网页版豆包（`doubao.com`）与主流网页 AI（DeepSeek / Kimi / 文心一言 / 通义千问 / ChatGPT / Claude / Gemini）推出 **零构建依赖 Manifest V3 浏览器扩展**（详见 [extension/README.md](extension/README.md)）：
+
+* **零安装 `.exe`、零剪贴板触碰、零快捷键记忆负担**：在网页聊天框右上方自动悬浮 Shadow DOM 隔离的 **「✨ 一键优化」** 与 **「↩ 撤回」** 胶囊按钮，同样支持 `Alt + Q` / `Alt + Z` 页内热键；
+* **多框架输入框适配 + 防错覆写守卫**：兼容 React/Vue `<textarea>` 与 ProseMirror/Lexical/Slate `contenteditable` 编辑器；等待 AI 返回期间若用户已发送或修改原内容，自动中止覆写并将结果存入历史记录；
+* **双引擎与桌面端能力对齐**：完整复用 v2.5 精简版 `SYSTEM_PROMPT`、连续失败熔断器、12 场景本地规则兜底、3 种改写风格、个人背景记忆、本地 Ollama 免 Key 接入与最近 50 条历史检索。
+
+### 1 分钟体验
+打开 `chrome://extensions/` 或 `edge://extensions/` $\rightarrow$ 开启**开发者模式** $\rightarrow$ 点击**「加载已解压的扩展程序」**并选择 `extension/` 目录（或在 [Releases 页面](https://github.com/XTU-Mathman/doubao-prompt-enhancer/releases/latest) 下载 `DoubaoPromptEnhancer-Extension.zip` 解压后加载）。
+
+---
+
+## 十、 演进历程与后续规划（Roadmap）
 
 * **v1.0（已完成）**：纯本地零 API 伴生插件。
 * **v2.0（已完成）**：端云协同双引擎、熔断降级、前台窗口检测。
@@ -301,4 +323,5 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v2.4（已完成）**：单实例互斥锁、滚动日志落盘、API Key 本地 DPAPI 加密与自动迁移、改写历史记录面板、自定义 `.ico` 图标、`MIT LICENSE`、`unittest` 套件与 GitHub Actions CI/CD。
 * **v2.5（已完成）**：Prompt 精简压缩（总 Token **-46.5%**、平均延迟 **702 ms**）、58 条对抗与边界测试集、独立强模型 `qwen-plus` 随机顺序盲评、端到端下游首轮回答胜率评测与背景记忆防串味专项评测。
 * **v3.0（已完成）**：标准 MCP Server 能力层（JSON-RPC 2.0 over stdio，暴露 5 Tools / 3 Resources / 2 Prompts，支持 Cursor / Claude Desktop 等任意 MCP 客户端直接接入）。
-* **后续规划**：探索 Chrome / Edge 浏览器扩展版（面向豆包网页版输入框悬浮按钮）与 Ollama 本地离线小模型三级降级。
+* **v3.1（已完成）**：Chrome / Edge 浏览器扩展（Manifest V3），在豆包等主流网页 AI 输入框旁提供 Shadow DOM「✨ 一键优化」/「↩ 撤回」悬浮按钮、多框架 DOM 适配、双引擎降级与三标签弹窗设置/历史管理。
+* **后续规划**：探索画像相关性门控（进一步消除背景串味）、输出后置校验器与桌面端 Ollama 本地离线小模型三级降级。

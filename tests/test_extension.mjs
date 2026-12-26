@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_CONFIG,
+  isDoubaoHost,
+  isLocalEndpoint,
+  normalizeConfig,
+} from "../extension/core/config_schema.js";
+import {
+  TEMPLATE_MARKER,
+  buildEnhancedPrompt,
+  classifyIntent,
+  shouldEnhance,
+} from "../extension/core/local_engine.js";
+import {
+  CircuitBreaker,
+  buildUserMessage,
+  isLLMConfigured,
+  rewriteWithLLM,
+  stripWrappingQuotes,
+  testConnection,
+} from "../extension/core/llm_client.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const EXTENSION_DIR = path.join(PROJECT_ROOT, "extension");
+const require = createRequire(import.meta.url);
+
+test("Manifest V3 结构与所有引用资源文件完整存在", () => {
+  const manifestPath = path.join(EXTENSION_DIR, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+
+  assert.equal(manifest.manifest_version, 3);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.background.type, "module");
+
+  // 最小权限检查：不申请剪贴板或 tabs 等多余权限
+  assert.deepEqual(manifest.permissions, ["storage"]);
+
+  // 检查图标文件存在且非空
+  for (const relPath of Object.values(manifest.icons)) {
+    const abs = path.join(EXTENSION_DIR, relPath);
+    assert.ok(fs.existsSync(abs), `缺少图标文件: ${relPath}`);
+    assert.ok(fs.statSync(abs).size > 100, `图标文件异常过小: ${relPath}`);
+  }
+
+  // 检查 popup / background / content scripts 全部存在
+  assert.ok(fs.existsSync(path.join(EXTENSION_DIR, manifest.action.default_popup)));
+  assert.ok(fs.existsSync(path.join(EXTENSION_DIR, manifest.background.service_worker)));
+  for (const cs of manifest.content_scripts) {
+    assert.ok(Array.isArray(cs.matches) && cs.matches.length > 0);
+    for (const jsFile of cs.js) {
+      assert.ok(fs.existsSync(path.join(EXTENSION_DIR, jsFile)), `缺少脚本: ${jsFile}`);
+    }
+  }
+});
+
+test("配置规范化、本地 Ollama 端点识别与豆包域名判断", () => {
+  const cfg = normalizeConfig({
+    timeoutSec: 999,
+    style: "UNKNOWN_STYLE",
+    userProfile: "a".repeat(500),
+    breakerFailThreshold: 0,
+  });
+
+  assert.equal(cfg.timeoutSec, 30);
+  assert.equal(cfg.style, "plain");
+  assert.equal(cfg.userProfile.length, 300);
+  assert.equal(cfg.breakerFailThreshold, 1);
+
+  assert.equal(isLocalEndpoint("http://localhost:11434/v1"), true);
+  assert.equal(isLocalEndpoint("http://127.0.0.1:11434/v1"), true);
+  assert.equal(isLocalEndpoint("https://api.deepseek.com/v1"), false);
+
+  assert.equal(isLLMConfigured({ ...DEFAULT_CONFIG, apiKey: "", baseUrl: "http://localhost:11434/v1" }), true);
+  assert.equal(isLLMConfigured({ ...DEFAULT_CONFIG, apiKey: "", baseUrl: "https://api.deepseek.com/v1" }), false);
+
+  assert.equal(isDoubaoHost("www.doubao.com"), true);
+  assert.equal(isDoubaoHost("doubao.com"), true);
+  assert.equal(isDoubaoHost("chatgpt.com"), false);
+});
+
+test("JS 本地引擎与 eval/dataset.json 跨语言一致性回归（58 条边界守卫 + 30 条标准路由）", () => {
+  const datasetPath = path.join(PROJECT_ROOT, "eval", "dataset.json");
+  const dataset = JSON.parse(fs.readFileSync(datasetPath, "utf-8"));
+  assert.ok(dataset.length >= 58);
+
+  let guardPassed = 0;
+  let stdTotal = 0;
+  let stdHit = 0;
+  let advTotal = 0;
+  let advHit = 0;
+
+  for (const item of dataset) {
+    const guard = shouldEnhance(item.text);
+    if (guard.ok === Boolean(item.should_enhance)) {
+      guardPassed += 1;
+    }
+
+    if (item.should_enhance && item.group === "standard") {
+      stdTotal += 1;
+      const { sceneId } = classifyIntent(item.text);
+      if (sceneId === item.expected_scene) {
+        stdHit += 1;
+      }
+    } else if (item.should_enhance && item.group === "adversarial") {
+      advTotal += 1;
+      const { sceneId } = classifyIntent(item.text);
+      if (sceneId === item.expected_scene) {
+        advHit += 1;
+      }
+    }
+  }
+
+  assert.equal(guardPassed, dataset.length, "边界守卫应 100% 命中全量数据集");
+  assert.equal(stdTotal, 30);
+  assert.equal(stdHit, stdTotal, "标准 30 条场景路由应 100% 与桌面端对齐");
+  assert.equal(advTotal, 18);
+  assert.ok(advHit >= 17, `对抗用例命中应 >= 17/18，实际 ${advHit}/${advTotal}`);
+
+  // 验证防重复套娃标记与风格/画像拼接
+  const res = buildEnhancedPrompt("我妈血糖高能吃西瓜吗", "detailed", "家里有老人血糖高");
+  assert.equal(res.sceneId, "health_diet");
+  assert.ok(res.enhancedText.includes(TEMPLATE_MARKER));
+  assert.ok(res.enhancedText.includes("家里有老人血糖高"));
+  assert.equal(shouldEnhance(res.enhancedText).ok, false);
+});
+
+test("LLM 客户端改写、引号清理、熔断器冷却与测试连接", async () => {
+  assert.equal(stripWrappingQuotes("「请问血糖高能吃西瓜吗？」"), "请问血糖高能吃西瓜吗？");
+
+  const msg = buildUserMessage({
+    text: "我妈血糖高能吃西瓜吗",
+    sceneName: "饮食忌口",
+    tags: ["长辈/老人"],
+    style: "plain",
+    userProfile: "杭州\n家里老人65岁",
+  });
+  assert.ok(msg.includes("提示:饮食忌口；长辈/老人"));
+  assert.ok(msg.includes("背景(仅相关时融入):杭州；家里老人65岁"));
+
+  let now = 1_000_000;
+  const breaker = new CircuitBreaker(2, 30, () => now);
+
+  // 成功调用
+  const okFetch = async (url, opts) => {
+    assert.ok(url.endsWith("/chat/completions"));
+    const body = JSON.parse(opts.body);
+    assert.equal(body.model, "qwen-flash");
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          choices: [{ message: { content: "“我妈血糖高，能吃西瓜吗？请先给结论并说明每次吃多少。”" } }],
+          usage: { prompt_tokens: 180, completion_tokens: 32, total_tokens: 212 },
+        };
+      },
+    };
+  };
+
+  const res = await rewriteWithLLM({
+    config: { ...DEFAULT_CONFIG, apiKey: "test-key", model: "qwen-flash" },
+    text: "我妈血糖高能吃西瓜吗",
+    sceneName: "饮食忌口",
+    tags: ["长辈/老人"],
+    breaker,
+    fetchImpl: okFetch,
+  });
+  assert.equal(res.content, "我妈血糖高，能吃西瓜吗？请先给结论并说明每次吃多少。");
+  assert.equal(res.meta.totalTokens, 212);
+
+  // 连续两次失败触发熔断
+  const failFetch = async () => ({
+    ok: false,
+    status: 401,
+    async json() {
+      return { error: { message: "Invalid API key" } };
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      rewriteWithLLM({
+        config: { ...DEFAULT_CONFIG, apiKey: "bad-key" },
+        text: "测试问题",
+        breaker,
+        fetchImpl: failFetch,
+      }),
+    /HTTP 401/
+  );
+  assert.equal(breaker.allow(), true);
+
+  await assert.rejects(
+    () =>
+      rewriteWithLLM({
+        config: { ...DEFAULT_CONFIG, apiKey: "bad-key" },
+        text: "测试问题",
+        breaker,
+        fetchImpl: failFetch,
+      }),
+    /HTTP 401/
+  );
+  assert.equal(breaker.allow(), false);
+
+  await assert.rejects(
+    () =>
+      rewriteWithLLM({
+        config: { ...DEFAULT_CONFIG, apiKey: "bad-key" },
+        text: "测试问题",
+        breaker,
+        fetchImpl: okFetch,
+      }),
+    /熔断冷却中/
+  );
+
+  // 超过冷却期自动恢复
+  now += 31_000;
+  assert.equal(breaker.allow(), true);
+
+  // 本地 Ollama 测试连接不应携带 Authorization 头
+  const ollamaFetch = async (_url, opts) => {
+    assert.equal(opts.headers.Authorization, undefined);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          choices: [{ message: { content: "血糖高可以吃西瓜吗？请用大白话先给结论。" } }],
+          usage: { total_tokens: 120 },
+        };
+      },
+    };
+  };
+  const testRes = await testConnection(
+    {
+      ...DEFAULT_CONFIG,
+      apiKey: "",
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen2.5:3b",
+    },
+    ollamaFetch
+  );
+  assert.ok(testRes.content.includes("西瓜"));
+});
+
+test("DOM 适配器精准探测主聊天输入框并兼容 textarea / contenteditable 读写", () => {
+  const adapter = require(path.join(EXTENSION_DIR, "content", "dom_adapter.js"));
+
+  function makeEl({
+    tagName = "TEXTAREA",
+    value = "",
+    textContent = "",
+    attrs = {},
+    rect = { left: 200, top: 600, width: 640, height: 80, right: 840, bottom: 680 },
+    isContentEditable = false,
+  }) {
+    const events = [];
+    return {
+      nodeType: 1,
+      tagName,
+      value,
+      textContent,
+      isContentEditable,
+      disabled: false,
+      readOnly: false,
+      parentElement: null,
+      id: attrs.id || "",
+      _events: events,
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+      },
+      getBoundingClientRect() {
+        return rect;
+      },
+      focus() {},
+      dispatchEvent(evt) {
+        events.push(evt.type);
+        return true;
+      },
+      setSelectionRange() {},
+    };
+  }
+
+  const searchBox = makeEl({
+    tagName: "TEXTAREA",
+    attrs: { placeholder: "搜索历史对话" },
+    rect: { left: 20, top: 20, width: 220, height: 36, right: 240, bottom: 56 },
+  });
+  const chatBox = makeEl({
+    tagName: "TEXTAREA",
+    value: "我妈血糖高能吃西瓜吗",
+    attrs: { placeholder: "发消息给豆包，输入问题..." },
+    rect: { left: 300, top: 620, width: 680, height: 86, right: 980, bottom: 706 },
+  });
+
+  const mockWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    Event: class MockEvent {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+  };
+
+  const mockDoc = {
+    activeElement: null,
+    querySelectorAll: () => [searchBox, chatBox],
+  };
+
+  const picked = adapter.findPrimaryChatInput(mockDoc, mockWin);
+  assert.equal(picked, chatBox, "应跳过顶部搜索框，选中底部主聊天框");
+
+  assert.equal(adapter.readInputText(chatBox), "我妈血糖高能吃西瓜吗");
+  const okTextarea = adapter.writeInputText(chatBox, "改写后的提问内容", mockDoc, mockWin);
+  assert.equal(okTextarea, true);
+  assert.equal(chatBox.value, "改写后的提问内容");
+  assert.ok(chatBox._events.includes("input"));
+  assert.ok(chatBox._events.includes("change"));
+
+  // contenteditable 写回与零宽字符清理测试
+  const richBox = makeEl({
+    tagName: "DIV",
+    textContent: "\u200B亲戚借钱怎么回",
+    isContentEditable: true,
+    attrs: { contenteditable: "true", role: "textbox" },
+  });
+  assert.equal(adapter.readInputText(richBox), "亲戚借钱怎么回");
+  const okRich = adapter.writeInputText(richBox, "亲戚找我借钱怎么委婉拒绝？", mockDoc, mockWin);
+  assert.equal(okRich, true);
+  assert.equal(richBox.textContent, "亲戚找我借钱怎么委婉拒绝？");
+  assert.ok(richBox._events.includes("input"));
+});
