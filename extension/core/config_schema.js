@@ -77,6 +77,9 @@ export const DEFAULT_CONFIG = {
   onlyDoubao: false,
   enableHotkeys: true,
   showFloatingButton: true,
+  contextAwareEnabled: true,
+  previewBeforeApply: true,
+  onboardingCompleted: false,
   llmEnabled: true,
   apiKey: "",
   baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -103,6 +106,9 @@ export function normalizeConfig(raw) {
   cfg.onlyDoubao = Boolean(cfg.onlyDoubao);
   cfg.enableHotkeys = Boolean(cfg.enableHotkeys);
   cfg.showFloatingButton = Boolean(cfg.showFloatingButton);
+  cfg.contextAwareEnabled = Boolean(cfg.contextAwareEnabled);
+  cfg.previewBeforeApply = Boolean(cfg.previewBeforeApply);
+  cfg.onboardingCompleted = Boolean(cfg.onboardingCompleted);
   cfg.llmEnabled = Boolean(cfg.llmEnabled);
 
   cfg.apiKey = String(cfg.apiKey || "").trim();

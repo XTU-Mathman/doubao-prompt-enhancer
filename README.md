@@ -141,6 +141,7 @@ doubao-prompt-enhancer/
 ├── clipboard_guard.py  # v2.3 全格式无损剪贴板快照保护（Win32 ctypes 白名单格式）
 ├── uia_bridge.py       # v2.3 Windows 原生 UIA 直读直写（含写后读回校验）
 ├── settings_window.py  # 可视化设置中心（双标签页：AI/快捷键/UIA + 背景记忆/风格/自启）
+├── onboarding_window.py# v3.2 首次启动 3 步新手引导向导（选风格 -> 选免费本地/AI -> 10 秒试改写）
 ├── window_guard.py     # 前台窗口检测与切窗 HWND 防误贴保护
 ├── ui_feedback.py      # 视觉交互层：Pillow 动态托盘图标绘制 + 无焦点圆角 Toast 管理器
 ├── assets/
@@ -324,4 +325,5 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v2.5（已完成）**：Prompt 精简压缩（总 Token **-46.5%**、平均延迟 **702 ms**）、58 条对抗与边界测试集、独立强模型 `qwen-plus` 随机顺序盲评、端到端下游首轮回答胜率评测与背景记忆防串味专项评测。
 * **v3.0（已完成）**：标准 MCP Server 能力层（JSON-RPC 2.0 over stdio，暴露 5 Tools / 3 Resources / 2 Prompts，支持 Cursor / Claude Desktop 等任意 MCP 客户端直接接入）。
 * **v3.1（已完成）**：Chrome / Edge 浏览器扩展（Manifest V3），在豆包等主流网页 AI 输入框旁提供 Shadow DOM「✨ 一键优化」/「↩ 撤回」悬浮按钮、多框架 DOM 适配、双引擎降级与三标签弹窗设置/历史管理。
-* **后续规划**：探索画像相关性门控（进一步消除背景串味）、输出后置校验器与桌面端 Ollama 本地离线小模型三级降级。
+* **v3.2（已完成）**：产品留存与交互体验升级——桌面端与浏览器扩展双端 **首次启动 3 步新手引导向导**（零配置现场 10 秒对比体验）、扩展端 **多轮追问上下文感知**（自动识别“那它多少钱”等指代追问并只读衔接上文）、**低打扰可预测改写预览气泡**（`Enter` 确认替换 / 换个说法 / `Esc` 保持原话）以及 `ResizeObserver` 流式输出防重排性能优化。
+* **后续规划**：探索本地 PII 敏感信息脱敏中间件、结构化画像防串味门控、输出后置校验器与桌面端 Ollama 本地离线小模型三级降级。

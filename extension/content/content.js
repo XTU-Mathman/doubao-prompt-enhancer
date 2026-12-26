@@ -1,11 +1,9 @@
 /**
- * Content Script：在豆包等网页 AI 输入框旁挂载 Shadow DOM 悬浮胶囊按钮与轻量 Toast
- *
- * 特点：
- * - 零样式污染：按钮与 Toast 全程渲染在隔离 Shadow DOM 中
- * - 零剪贴板触碰：直接读写 DOM 输入框，保留用户原始剪贴板
- * - 支持一键撤回（点击「↩ 撤回」或按 Alt+Z）
- * - 防错覆写守卫：若等待 AI 返回期间用户已改动或发送输入框内容，不强行覆盖
+ * Content Script（v3.2）：
+ * - 在豆包等网页 AI 输入框旁挂载 Shadow DOM 悬浮胶囊（✨ 一键优化 / ↩ 撤回）
+ * - 支持多轮追问上下文感知（自动抓取最近只读上文供改写器补全指代）
+ * - 支持低打扰“可预测”改写预览气泡（确认替换 / 换个说法 / 保持原话，支持 Enter / Esc）
+ * - 使用 ResizeObserver + 低频探测替代高频全文档重排，避免流式输出卡顿
  */
 (function initDoubaoContentScript() {
   "use strict";
@@ -25,13 +23,18 @@
       onlyDoubao: false,
       enableHotkeys: true,
       showFloatingButton: true,
+      contextAwareEnabled: true,
+      previewBeforeApply: true,
       style: "plain",
     },
     activeInput: null,
+    observedInput: null,
     isEnhancing: false,
     lastUndo: null, // { el, originalText, enhancedText, timestamp }
+    pendingPreview: null, // { el, originalText, resp }
     toastTimer: null,
     repositionRaf: 0,
+    mutationTimer: null,
   };
 
   let hostEl = null;
@@ -39,7 +42,15 @@
   let barEl = null;
   let enhanceBtn = null;
   let undoBtn = null;
+  let previewEl = null;
+  let previewMetaEl = null;
+  let previewOrigEl = null;
+  let previewTextEl = null;
+  let previewApplyBtn = null;
+  let previewRetryBtn = null;
+  let previewCancelBtn = null;
   let toastEl = null;
+  let inputResizeObserver = null;
 
   function isDoubaoSite() {
     const host = String(window.location.hostname || "").toLowerCase();
@@ -140,6 +151,109 @@
       @keyframes dpe-spin {
         to { transform: rotate(360deg); }
       }
+      .dpe-preview {
+        position: fixed;
+        display: none;
+        flex-direction: column;
+        width: 390px;
+        max-width: calc(100vw - 24px);
+        background: #ffffff;
+        color: #0f172a;
+        border: 1px solid rgba(37, 99, 235, 0.22);
+        border-radius: 14px;
+        box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
+        padding: 12px 14px;
+        pointer-events: auto;
+        z-index: 2147483644;
+      }
+      .dpe-preview.visible {
+        display: flex;
+      }
+      .dpe-preview-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .dpe-preview-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #1d4ed8;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .dpe-badge {
+        display: inline-block;
+        padding: 2px 6px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 600;
+        background: #dbeafe;
+        color: #1d4ed8;
+      }
+      .dpe-badge-ctx {
+        background: #dcfce7;
+        color: #15803d;
+      }
+      .dpe-preview-orig {
+        font-size: 11px;
+        color: #64748b;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-bottom: 6px;
+      }
+      .dpe-preview-body {
+        font-size: 13px;
+        line-height: 1.5;
+        color: #0f172a;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 9px 10px;
+        max-height: 148px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .dpe-preview-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .dpe-preview-hint {
+        margin-right: auto;
+        font-size: 10px;
+        color: #94a3b8;
+      }
+      .dpe-pbtn {
+        appearance: none;
+        border-radius: 8px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        transition: background 0.14s ease, border-color 0.14s ease;
+      }
+      .dpe-pbtn:hover {
+        background: #f1f5f9;
+      }
+      .dpe-pbtn-primary {
+        background: #2563eb;
+        border-color: #2563eb;
+        color: #ffffff;
+      }
+      .dpe-pbtn-primary:hover {
+        background: #1d4ed8;
+      }
       .dpe-toast {
         position: fixed;
         top: 20px;
@@ -184,7 +298,6 @@
     enhanceBtn.title = "一键将大白话优化为结构清晰的好提问（快捷键 Alt+Q）";
     enhanceBtn.textContent = "✨ 一键优化";
 
-    // 防止点击悬浮按钮抢走输入框焦点（特别是 contenteditable 选区）
     enhanceBtn.addEventListener("mousedown", (e) => e.preventDefault());
     enhanceBtn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -204,13 +317,82 @@
       triggerUndo();
     });
 
+    barEl.appendChild(enhanceBtn);
+    barEl.appendChild(undoBtn);
+
+    // 1.3 低打扰可预测预览气泡
+    previewEl = document.createElement("div");
+    previewEl.className = "dpe-preview";
+
+    const headEl = document.createElement("div");
+    headEl.className = "dpe-preview-head";
+    previewMetaEl = document.createElement("div");
+    previewMetaEl.className = "dpe-preview-title";
+    headEl.appendChild(previewMetaEl);
+
+    previewOrigEl = document.createElement("div");
+    previewOrigEl.className = "dpe-preview-orig";
+
+    previewTextEl = document.createElement("div");
+    previewTextEl.className = "dpe-preview-body";
+
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "dpe-preview-actions";
+
+    const hintEl = document.createElement("span");
+    hintEl.className = "dpe-preview-hint";
+    hintEl.textContent = "Enter 确认 · Esc 取消";
+
+    previewCancelBtn = document.createElement("button");
+    previewCancelBtn.type = "button";
+    previewCancelBtn.className = "dpe-pbtn";
+    previewCancelBtn.textContent = "保持原话";
+    previewCancelBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    previewCancelBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closePreview();
+    });
+
+    previewRetryBtn = document.createElement("button");
+    previewRetryBtn.type = "button";
+    previewRetryBtn.className = "dpe-pbtn";
+    previewRetryBtn.textContent = "↻ 换个说法";
+    previewRetryBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    previewRetryBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closePreview();
+      triggerEnhance();
+    });
+
+    previewApplyBtn = document.createElement("button");
+    previewApplyBtn.type = "button";
+    previewApplyBtn.className = "dpe-pbtn dpe-pbtn-primary";
+    previewApplyBtn.textContent = "✓ 确认替换";
+    previewApplyBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    previewApplyBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      confirmPreviewApply();
+    });
+
+    actionsEl.appendChild(hintEl);
+    actionsEl.appendChild(previewCancelBtn);
+    actionsEl.appendChild(previewRetryBtn);
+    actionsEl.appendChild(previewApplyBtn);
+
+    previewEl.appendChild(headEl);
+    previewEl.appendChild(previewOrigEl);
+    previewEl.appendChild(previewTextEl);
+    previewEl.appendChild(actionsEl);
+
     toastEl = document.createElement("div");
     toastEl.className = "dpe-toast";
 
-    barEl.appendChild(enhanceBtn);
-    barEl.appendChild(undoBtn);
     shadowRoot.appendChild(styleEl);
     shadowRoot.appendChild(barEl);
+    shadowRoot.appendChild(previewEl);
     shadowRoot.appendChild(toastEl);
 
     document.documentElement.appendChild(hostEl);
@@ -245,6 +427,91 @@
     }
   }
 
+  function closePreview() {
+    state.pendingPreview = null;
+    if (previewEl) {
+      previewEl.classList.remove("visible");
+    }
+  }
+
+  function positionPreviewCard(anchorRect) {
+    if (!previewEl || !state.pendingPreview || !anchorRect) return;
+    const cardW = Math.min(390, window.innerWidth - 24);
+    const cardH = previewEl.offsetHeight || 190;
+    let top = anchorRect.top - cardH - 44;
+    if (top < 12) {
+      top = Math.min(window.innerHeight - cardH - 12, anchorRect.bottom + 10);
+    }
+    let left = anchorRect.right - cardW;
+    left = Math.max(12, Math.min(window.innerWidth - cardW - 12, left));
+    previewEl.style.top = `${Math.round(top)}px`;
+    previewEl.style.left = `${Math.round(left)}px`;
+  }
+
+  function openPreview(target, originalText, resp) {
+    ensureShadowUI();
+    state.pendingPreview = { el: target, originalText, resp };
+
+    previewMetaEl.textContent = "";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "✨ 改写预览";
+    previewMetaEl.appendChild(titleSpan);
+
+    const engineBadge = document.createElement("span");
+    engineBadge.className = "dpe-badge";
+    engineBadge.textContent = `${resp.source === "llm" ? "AI" : "本地"} · ${resp.sceneName || "日常解答"} · ${resp.latencyMs}ms`;
+    previewMetaEl.appendChild(engineBadge);
+
+    if (resp.usedContext) {
+      const ctxBadge = document.createElement("span");
+      ctxBadge.className = "dpe-badge dpe-badge-ctx";
+      ctxBadge.textContent = "🔗 已衔接上文";
+      previewMetaEl.appendChild(ctxBadge);
+    }
+
+    previewOrigEl.textContent = `原话：${originalText}`;
+    previewTextEl.textContent = resp.enhanced;
+    previewEl.classList.add("visible");
+
+    positionPreviewCard(target.getBoundingClientRect());
+  }
+
+  function applyEnhancedText(target, originalText, resp) {
+    const currentAfterAwait = document.contains(target) ? adapter.readInputText(target).trim() : "";
+    if (!document.contains(target) || currentAfterAwait !== originalText) {
+      showToast("检测到输入框内容已变化，未覆盖当前内容（结果已存至右上角历史）", "warn", 3500);
+      return false;
+    }
+
+    const written = adapter.writeInputText(target, resp.enhanced, document, window);
+    if (!written) {
+      showToast("当前页面输入框受限，优化结果已保存在右上角插件历史中可一键复制", "warn", 3600);
+      return false;
+    }
+
+    state.lastUndo = {
+      el: target,
+      originalText,
+      enhancedText: resp.enhanced,
+      timestamp: Date.now(),
+    };
+    scheduleReposition();
+
+    const engineTag = resp.source === "llm" ? "AI 改写" : "本地规则";
+    const sceneTag = resp.sceneName ? ` · ${resp.sceneName}` : "";
+    const ctxTag = resp.usedContext ? " · 含上文" : "";
+    const fallbackNote = resp.fallbackReason ? "（AI 暂不可用，已自动本地兜底）" : "";
+    showToast(`✨ ${engineTag}${sceneTag}${ctxTag}（${resp.latencyMs}ms）${fallbackNote}`, "success", 2800);
+    return true;
+  }
+
+  function confirmPreviewApply() {
+    if (!state.pendingPreview) return;
+    const { el, originalText, resp } = state.pendingPreview;
+    closePreview();
+    applyEnhancedText(el, originalText, resp);
+  }
+
   function refreshUndoVisibility() {
     if (!undoBtn) return;
     const canUndo =
@@ -254,19 +521,40 @@
     undoBtn.classList.toggle("visible", canUndo);
   }
 
+  function observeActiveInputResize(el) {
+    if (typeof ResizeObserver !== "function") return;
+    if (state.observedInput === el) return;
+    if (inputResizeObserver) {
+      inputResizeObserver.disconnect();
+    }
+    state.observedInput = el;
+    if (el) {
+      inputResizeObserver = new ResizeObserver(() => scheduleReposition());
+      inputResizeObserver.observe(el);
+    }
+  }
+
   function positionFloatingBar() {
     if (!barEl) return;
     if (!isSiteAllowed() || !state.config.showFloatingButton) {
       barEl.classList.remove("visible");
+      closePreview();
       return;
     }
 
-    if (!state.activeInput || !document.contains(state.activeInput) || !adapter.isElementVisible(state.activeInput, window)) {
+    if (
+      !state.activeInput ||
+      !document.contains(state.activeInput) ||
+      !adapter.isElementVisible(state.activeInput, window)
+    ) {
       state.activeInput = adapter.findPrimaryChatInput(document, window);
     }
 
+    observeActiveInputResize(state.activeInput);
+
     if (!state.activeInput) {
       barEl.classList.remove("visible");
+      closePreview();
       return;
     }
 
@@ -283,7 +571,6 @@
     const barW = barRect.width || 110;
     const barH = barRect.height || 30;
 
-    // 贴合输入框右上方外侧，不遮挡内部文字和右下角发送按钮
     let top = rect.top - barH - 8;
     if (top < 8) {
       top = Math.min(window.innerHeight - barH - 8, rect.bottom + 8);
@@ -293,6 +580,10 @@
 
     barEl.style.top = `${Math.round(top)}px`;
     barEl.style.left = `${Math.round(left)}px`;
+
+    if (state.pendingPreview) {
+      positionPreviewCard(rect);
+    }
   }
 
   function scheduleReposition() {
@@ -323,10 +614,12 @@
     if (state.isEnhancing) return;
     if (!isSiteAllowed()) return;
 
+    closePreview();
+
     const target =
-      (state.activeInput && document.contains(state.activeInput) && adapter.isElementVisible(state.activeInput, window)
+      state.activeInput && document.contains(state.activeInput) && adapter.isElementVisible(state.activeInput, window)
         ? state.activeInput
-        : adapter.findPrimaryChatInput(document, window));
+        : adapter.findPrimaryChatInput(document, window);
 
     if (!target) {
       showToast("未找到当前聊天输入框，请先点击输入框再试", "warn");
@@ -340,6 +633,11 @@
       return;
     }
 
+    const recentContext =
+      state.config.contextAwareEnabled && typeof adapter.extractRecentContext === "function"
+        ? adapter.extractRecentContext(document, target, 140)
+        : "";
+
     setButtonLoading(true);
     try {
       const resp = await sendRuntimeMessage({
@@ -347,6 +645,7 @@
         payload: {
           text: originalText,
           site: window.location.hostname,
+          recentContext,
         },
       });
 
@@ -359,31 +658,16 @@
         return;
       }
 
-      // 防错覆写守卫：若等待期间用户已经改写或清空/发送了原内容，不强行覆盖
-      const currentAfterAwait = document.contains(target) ? adapter.readInputText(target).trim() : "";
-      if (!document.contains(target) || currentAfterAwait !== originalText) {
-        showToast("检测到输入框内容已变化，未覆盖当前内容（结果已存至右上角历史）", "warn", 3500);
-        return;
+      if (state.config.previewBeforeApply) {
+        const currentAfterAwait = document.contains(target) ? adapter.readInputText(target).trim() : "";
+        if (!document.contains(target) || currentAfterAwait !== originalText) {
+          showToast("输入框内容已变化，预览已取消（结果已存至右上角历史）", "warn", 3200);
+          return;
+        }
+        openPreview(target, originalText, resp);
+      } else {
+        applyEnhancedText(target, originalText, resp);
       }
-
-      const written = adapter.writeInputText(target, resp.enhanced, document, window);
-      if (!written) {
-        showToast("当前页面输入框受限，优化结果已保存在右上角插件历史中可一键复制", "warn", 3600);
-        return;
-      }
-
-      state.lastUndo = {
-        el: target,
-        originalText,
-        enhancedText: resp.enhanced,
-        timestamp: Date.now(),
-      };
-      scheduleReposition();
-
-      const engineTag = resp.source === "llm" ? "AI 改写" : "本地规则";
-      const sceneTag = resp.sceneName ? ` · ${resp.sceneName}` : "";
-      const fallbackNote = resp.fallbackReason ? `（AI 暂不可用，已自动本地兜底）` : "";
-      showToast(`✨ ${engineTag}${sceneTag}（${resp.latencyMs}ms）${fallbackNote}`, "success", 2800);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`扩展通信异常：${msg}`, "error", 3200);
@@ -394,6 +678,7 @@
   }
 
   function triggerUndo() {
+    closePreview();
     if (!state.lastUndo) {
       showToast("暂无可撤回的改写记录", "warn", 1800);
       return;
@@ -417,6 +702,22 @@
   }
 
   function handleKeydown(event) {
+    // 预览卡片打开时：Enter 确认替换，Esc 关闭保持原话
+    if (state.pendingPreview) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePreview();
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        confirmPreviewApply();
+        return;
+      }
+    }
+
     if (!state.config.enableHotkeys || !isSiteAllowed()) return;
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
@@ -464,12 +765,36 @@
       true
     );
 
+    // 点击预览卡片外部自动收起（不破坏输入框内容）
+    document.addEventListener(
+      "mousedown",
+      (event) => {
+        if (!state.pendingPreview) return;
+        const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+        if (hostEl && path.includes(hostEl)) return;
+        closePreview();
+      },
+      true
+    );
+
     document.addEventListener("keydown", handleKeydown, true);
     window.addEventListener("resize", scheduleReposition, { passive: true });
     window.addEventListener("scroll", scheduleReposition, { passive: true, capture: true });
 
+    // 仅在尚未找到有效输入框或 SPA 切页导致旧输入框卸载时低频重探测，避免流式输出引发高频重排
     const observer = new MutationObserver(() => {
-      scheduleReposition();
+      if (
+        state.activeInput &&
+        document.contains(state.activeInput) &&
+        adapter.isElementVisible(state.activeInput, window)
+      ) {
+        return;
+      }
+      if (state.mutationTimer) return;
+      state.mutationTimer = setTimeout(() => {
+        state.mutationTimer = null;
+        scheduleReposition();
+      }, 280);
     });
     observer.observe(document.documentElement, {
       childList: true,

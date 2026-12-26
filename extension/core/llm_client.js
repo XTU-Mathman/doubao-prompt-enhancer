@@ -12,7 +12,7 @@ export const SYSTEM_PROMPT =
   "你是提问改写器，不是问答助手。只输出改写后的第一人称提问，绝不输出答案、步骤、建议或解释：\n" +
   "1. 完整保留原句中的人物、症状、物体和核心疑问，严禁擅自臆测病因或编造细节；缺信息则写“请先按常见情况回答”；\n" +
   "2. 自然口语、禁用八股模板，按题型只提1~2条给目标AI的输出要求（如先给结论/分步骤/给文案）；\n" +
-  "3. 风格要求仅转述给目标AI；背景中的每一项单独判断，仅当与本问题直接相关时才融入，无关项严禁带入；\n" +
+  "3. 风格要求仅转述给目标AI；背景逐项判断仅相关时融入；若有上文仅用来补全原句代词指代，勿复述回答；\n" +
   "4. 长度不超过原句3倍且不超过120字，不加引号或前缀。";
 
 export class CircuitBreaker {
@@ -52,6 +52,7 @@ export function buildUserMessage({
   tags = [],
   style = "plain",
   userProfile = "",
+  recentContext = "",
 }) {
   const parts = [];
   const hints = [];
@@ -79,6 +80,11 @@ export function buildUserMessage({
     if (compact) {
       parts.push(`背景(仅相关时融入):${compact}`);
     }
+  }
+
+  const cleanCtx = String(recentContext || "").trim();
+  if (cleanCtx) {
+    parts.push(`上文(仅补全代词指代，勿复述回答):${cleanCtx.slice(0, 140)}`);
   }
 
   parts.push(`原句:${String(text || "").trim()}`);
@@ -194,6 +200,7 @@ export async function rewriteWithLLM({
   text,
   sceneName = "",
   tags = [],
+  recentContext = "",
   breaker = null,
   fetchImpl = globalThis.fetch,
 }) {
@@ -212,6 +219,7 @@ export async function rewriteWithLLM({
     tags,
     style: cfg.style,
     userProfile: effProfile,
+    recentContext,
   });
 
   try {

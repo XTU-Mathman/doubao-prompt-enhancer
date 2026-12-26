@@ -279,6 +279,44 @@
     return readInputText(el).trim() === text.trim();
   }
 
+  const MESSAGE_SELECTORS = [
+    "[data-message-author-role]",
+    '[data-testid*="message"]',
+    '[data-testid*="chat_item"]',
+    '[data-testid*="conversation-turn"]',
+    '[class*="message-content"]',
+    '[class*="markdown-body"]',
+    '[class*="prose"]',
+    "article",
+  ];
+
+  function extractRecentContext(doc, inputEl, maxChars = 140) {
+    const d = doc || (typeof document !== "undefined" ? document : null);
+    if (!d || typeof d.querySelectorAll !== "function") return "";
+
+    const nodes = Array.from(d.querySelectorAll(MESSAGE_SELECTORS.join(",")));
+    const snippets = [];
+
+    for (let i = nodes.length - 1; i >= 0 && snippets.length < 2; i -= 1) {
+      const node = nodes[i];
+      if (!node || node === inputEl) continue;
+      if (inputEl && typeof node.contains === "function" && node.contains(inputEl)) continue;
+      if (node.closest && node.closest("nav, aside, header, footer, form, #dpe-shadow-host")) continue;
+
+      const raw = typeof node.innerText === "string" ? node.innerText : node.textContent || "";
+      const clean = String(raw).replace(/\u200B/g, "").replace(/\s+/g, " ").trim();
+      if (clean.length < 4) continue;
+      if (snippets.some((existing) => existing.includes(clean) || clean.includes(existing))) continue;
+
+      snippets.unshift(clean.slice(0, 100));
+    }
+
+    const joined = snippets.join(" | ").trim();
+    if (!joined) return "";
+    if (joined.length <= maxChars) return joined;
+    return joined.slice(0, Math.max(20, maxChars - 1)).trim() + "…";
+  }
+
   const api = {
     isElementVisible,
     isEditableCandidate,
@@ -288,6 +326,7 @@
     readInputText,
     writeInputText,
     placeCaretAtEnd,
+    extractRecentContext,
   };
 
   root.DoubaoDomAdapter = api;

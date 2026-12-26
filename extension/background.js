@@ -7,6 +7,7 @@ import {
   STORAGE_KEYS,
   normalizeConfig,
 } from "./core/config_schema.js";
+import { isFollowUpQuery, sanitizeContext } from "./core/context_detector.js";
 import { buildEnhancedPrompt, shouldEnhance } from "./core/local_engine.js";
 import {
   CircuitBreaker,
@@ -54,9 +55,15 @@ async function appendHistory(entry) {
 async function handleEnhanceText(payload) {
   const rawText = String(payload?.text || "").trim();
   const site = String(payload?.site || "").trim();
-  const cfg = await getStoredConfig();
+  const rawContext = String(payload?.recentContext || "").trim();
+  const skipHistory = Boolean(payload?.skipHistory);
+  const overrideConfig =
+    payload?.overrideConfig && typeof payload.overrideConfig === "object"
+      ? normalizeConfig({ ...(await getStoredConfig()), ...payload.overrideConfig })
+      : null;
+  const cfg = overrideConfig || (await getStoredConfig());
 
-  if (!cfg.enabled) {
+  if (!cfg.enabled && !skipHistory) {
     return { ok: false, skipped: true, reason: "扩展已暂停，请在右上角图标中重新启用" };
   }
 
@@ -65,9 +72,18 @@ async function handleEnhanceText(payload) {
     return { ok: false, skipped: true, reason: guard.reason };
   }
 
+  // 多轮追问上下文感知：仅当开启开关且识别为指代/省略追问时才附带只读上文摘要
+  let activeContext = "";
+  if (cfg.contextAwareEnabled && rawContext) {
+    const followUp = isFollowUpQuery(rawText);
+    if (followUp.isFollowUp) {
+      activeContext = sanitizeContext(rawContext, 140);
+    }
+  }
+
   const startedAt = Date.now();
   const localProfile = cfg.profileEnabled ? cfg.userProfile : "";
-  const localRes = buildEnhancedPrompt(rawText, cfg.style, localProfile);
+  const localRes = buildEnhancedPrompt(rawText, cfg.style, localProfile, activeContext);
 
   let finalText = localRes.enhancedText;
   let source = "local";
@@ -81,6 +97,7 @@ async function handleEnhanceText(payload) {
         text: rawText,
         sceneName: localRes.sceneName,
         tags: localRes.tags,
+        recentContext: activeContext,
         breaker: ensureBreaker(cfg),
       });
       finalText = llmRes.content;
@@ -93,25 +110,28 @@ async function handleEnhanceText(payload) {
 
   const latencyMs = Date.now() - startedAt;
 
-  const historyItem = {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: Date.now(),
-    site,
-    original: rawText,
-    enhanced: finalText,
-    source,
-    sceneId: localRes.sceneId,
-    sceneName: localRes.sceneName,
-    tags: localRes.tags,
-    style: cfg.style,
-    latencyMs,
-    tokens,
-  };
+  if (!skipHistory) {
+    const historyItem = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: Date.now(),
+      site,
+      original: rawText,
+      enhanced: finalText,
+      source,
+      sceneId: localRes.sceneId,
+      sceneName: localRes.sceneName,
+      tags: localRes.tags,
+      style: cfg.style,
+      usedContext: Boolean(activeContext),
+      latencyMs,
+      tokens,
+    };
 
-  try {
-    await appendHistory(historyItem);
-  } catch {
-    // 历史落盘失败不影响本次改写返回
+    try {
+      await appendHistory(historyItem);
+    } catch {
+      // 历史落盘失败不影响本次改写返回
+    }
   }
 
   return {
@@ -122,6 +142,7 @@ async function handleEnhanceText(payload) {
     sceneName: localRes.sceneName,
     tags: localRes.tags,
     style: cfg.style,
+    usedContext: Boolean(activeContext),
     latencyMs,
     tokens,
     fallbackReason,

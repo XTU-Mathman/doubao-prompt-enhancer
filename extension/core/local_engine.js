@@ -235,7 +235,7 @@ export function classifyIntent(text) {
   return { sceneId: bestScene, sceneName: SCENE_NAMES[bestScene], score: bestScore };
 }
 
-export function buildEnhancedPrompt(text, style = "plain", userProfile = "") {
+export function buildEnhancedPrompt(text, style = "plain", userProfile = "", recentContext = "") {
   const cleaned = String(text || "").trim();
   const { sceneId, sceneName } = classifyIntent(cleaned);
   const sig = detectSignals(cleaned);
@@ -376,6 +376,12 @@ export function buildEnhancedPrompt(text, style = "plain", userProfile = "") {
     if (compact) {
       extraLines.push(`补充背景：${compact}（仅与本问题相关时参考）。`);
     }
+  }
+
+  const cleanCtx = String(recentContext || "").trim();
+  if (cleanCtx) {
+    const shortCtx = cleanCtx.length > 80 ? cleanCtx.slice(0, 80) + "…" : cleanCtx;
+    body = `承接上一轮对话（「${shortCtx}」），${body}`;
   }
 
   if (extraLines.length > 0) {

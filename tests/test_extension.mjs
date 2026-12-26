@@ -12,6 +12,10 @@ import {
   normalizeConfig,
 } from "../extension/core/config_schema.js";
 import {
+  isFollowUpQuery,
+  sanitizeContext,
+} from "../extension/core/context_detector.js";
+import {
   TEMPLATE_MARKER,
   buildEnhancedPrompt,
   classifyIntent,
@@ -84,6 +88,52 @@ test("配置规范化、本地 Ollama 端点识别与豆包域名判断", () => 
   assert.equal(isDoubaoHost("www.doubao.com"), true);
   assert.equal(isDoubaoHost("doubao.com"), true);
   assert.equal(isDoubaoHost("chatgpt.com"), false);
+  assert.equal(cfg.contextAwareEnabled, true);
+  assert.equal(cfg.previewBeforeApply, true);
+  assert.equal(cfg.onboardingCompleted, false);
+});
+
+test("多轮追问上下文感知：精准识别指代追问并过滤噪音，完整独立句不误带历史", () => {
+  for (const followUp of [
+    "那它多少钱",
+    "换老人能吃吗",
+    "上面第二步看不懂",
+    "有副作用吗",
+    "这个怎么买",
+    "具体点",
+  ]) {
+    const res = isFollowUpQuery(followUp);
+    assert.equal(res.isFollowUp, true, `应识别为多轮追问: ${followUp}`);
+  }
+
+  for (const standalone of [
+    "我妈血糖高能吃西瓜吗",
+    "异地就医备案在手机上怎么办理",
+    "亲戚找我借钱怎么委婉拒绝",
+    "我想了解一下今年居民医保报销比例和门诊统筹具体怎么计算才最划算",
+  ]) {
+    const res = isFollowUpQuery(standalone);
+    assert.equal(res.isFollowUp, false, `独立完整提问不应误判为追问: ${standalone}`);
+  }
+
+  const cleaned = sanitizeContext("复制\n点赞\n鱼跃血压计常规款约 200 元\n重新生成\n", 140);
+  assert.equal(cleaned, "鱼跃血压计常规款约 200 元");
+
+  const truncated = sanitizeContext("这是一段非常长的对话上文".repeat(20), 40);
+  assert.ok(truncated.length <= 40);
+  assert.ok(truncated.endsWith("…"));
+
+  // 验证本地引擎与 LLM userMessage 正确携带上文
+  const localWithCtx = buildEnhancedPrompt("那它多少钱", "plain", "", "鱼跃电子血压计推荐型号");
+  assert.ok(localWithCtx.enhancedText.includes("承接上一轮对话"));
+  assert.ok(localWithCtx.enhancedText.includes("鱼跃电子血压计推荐型号"));
+
+  const llmMsgWithCtx = buildUserMessage({
+    text: "那它多少钱",
+    style: "plain",
+    recentContext: "鱼跃电子血压计推荐型号",
+  });
+  assert.ok(llmMsgWithCtx.includes("上文(仅补全代词指代，勿复述回答):鱼跃电子血压计推荐型号"));
 });
 
 test("JS 本地引擎与 eval/dataset.json 跨语言一致性回归（58 条边界守卫 + 30 条标准路由）", () => {
@@ -338,4 +388,28 @@ test("DOM 适配器精准探测主聊天输入框并兼容 textarea / contentedi
   assert.equal(okRich, true);
   assert.equal(richBox.textContent, "亲戚找我借钱怎么委婉拒绝？");
   assert.ok(richBox._events.includes("input"));
+
+  // 多轮对话上下文提取测试：排除导航栏与输入框自身，抓取最近对话气泡
+  const navNode = {
+    innerText: "历史对话列表",
+    closest: (sel) => (sel.includes("nav") ? {} : null),
+    contains: () => false,
+  };
+  const msg1 = {
+    innerText: "护眼台灯怎么选性价比高",
+    closest: () => null,
+    contains: () => false,
+  };
+  const msg2 = {
+    innerText: "推荐关注显色指数 Ra>95 和国AA级照度，主流价位在 200~400 元。",
+    closest: () => null,
+    contains: () => false,
+  };
+  const ctxDoc = {
+    querySelectorAll: () => [navNode, msg1, msg2, chatBox],
+  };
+  const extracted = adapter.extractRecentContext(ctxDoc, chatBox, 120);
+  assert.ok(extracted.includes("护眼台灯"));
+  assert.ok(extracted.includes("显色指数"));
+  assert.ok(!extracted.includes("历史对话列表"));
 });

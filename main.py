@@ -30,6 +30,7 @@ from history_store import append_history
 from history_window import HistoryDialog
 from llm_rewriter import LLMRewriter
 from logger import get_log_dir, get_logger, setup_logging
+from onboarding_window import OnboardingWizard
 from settings_window import SettingsDialog
 from single_instance import SingleInstanceGuard, notify_already_running
 from templates import build_enhanced_prompt, should_enhance
@@ -74,6 +75,7 @@ class DoubaoEnhancerApp:
         self._last_output: str = ""    # 上一次回填内容，防止对 AI 改写结果重复增强
         self._settings_dialog: Optional[SettingsDialog] = None
         self._history_dialog: Optional[HistoryDialog] = None
+        self._onboarding_wizard: Optional[OnboardingWizard] = None
 
     # ------------------------------------------------------------------
     # 核心提示词增强链路（v2.4：UIA 优先 + 切窗防误贴 + 全格式无损快照 + 历史入库）
@@ -488,6 +490,20 @@ class DoubaoEnhancerApp:
 
         self._toast.dispatch(_launch)
 
+    def _open_onboarding(self, _icon=None, _item=None) -> None:
+        def _launch(root) -> None:
+            if self._onboarding_wizard is not None and self._onboarding_wizard._win is not None:
+                self._onboarding_wizard.open()
+                return
+            self._onboarding_wizard = OnboardingWizard(
+                root=root,
+                current_config=self._config,
+                on_completed=self.reload_config,
+            )
+            self._onboarding_wizard.open()
+
+        self._toast.dispatch(_launch)
+
     def _open_config_file(self, _icon=None, _item=None) -> None:
         try:
             os.startfile(get_config_path())
@@ -539,6 +555,7 @@ class DoubaoEnhancerApp:
             pystray.MenuItem(self._get_engine_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("设置...（API Key / 背景记忆 / 快捷键）", self._open_settings),
+            pystray.MenuItem("新手引导...（3 步快速上手）", self._open_onboarding),
             pystray.MenuItem("历史记录...", self._open_history),
             pystray.MenuItem("改写风格", style_menu),
             pystray.MenuItem(
@@ -583,8 +600,10 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v3.0 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v3.2 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
+        if not self._config.get("onboarding_completed", False):
+            self._open_onboarding()
 
         try:
             self._toast.run()

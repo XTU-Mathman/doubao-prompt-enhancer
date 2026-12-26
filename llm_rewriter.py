@@ -92,6 +92,7 @@ class LLMRewriter:
         tags: List[str],
         style: str = "plain",
         user_profile: str = "",
+        context: str = "",
     ) -> str:
         parts: List[str] = []
 
@@ -113,6 +114,11 @@ class LLMRewriter:
             )
             parts.append(f"背景(仅相关时融入):{compact_profile}")
 
+        clean_context = str(context or "").strip()
+        if clean_context:
+            compact_ctx = " ".join(clean_context.split())[:140]
+            parts.append(f"上文(仅补全代词指代，勿复述回答):{compact_ctx}")
+
         parts.append(f"原句:{text}")
         return "\n".join(parts)
 
@@ -124,6 +130,7 @@ class LLMRewriter:
         style: Optional[str] = None,
         user_profile: Optional[str] = None,
         system_prompt: Optional[str] = None,
+        context: str = "",
     ) -> Tuple[str, Dict[str, Any]]:
         """
         调用云端模型改写，返回 (改写文本, 元数据字典)。
@@ -154,7 +161,7 @@ class LLMRewriter:
                 {
                     "role": "user",
                     "content": self._build_user_message(
-                        text, scene_name, tags or [], eff_style, eff_profile
+                        text, scene_name, tags or [], eff_style, eff_profile, context=context
                     ),
                 },
             ],
@@ -212,6 +219,7 @@ class LLMRewriter:
         style: Optional[str] = None,
         user_profile: Optional[str] = None,
         system_prompt: Optional[str] = None,
+        context: str = "",
     ) -> str:
         """调用云端模型改写，返回改写文本（向后兼容旧签名）。"""
         result, _ = self.rewrite_with_meta(
@@ -221,5 +229,6 @@ class LLMRewriter:
             style=style,
             user_profile=user_profile,
             system_prompt=system_prompt,
+            context=context,
         )
         return result

@@ -8,6 +8,8 @@ import {
 let currentConfig = { ...DEFAULT_CONFIG };
 let allHistory = [];
 let profileSaveTimer = null;
+let onboardingStep = 1;
+let obDraftStyle = "plain";
 
 const $ = (id) => document.getElementById(id);
 
@@ -28,14 +30,13 @@ function sendMessage(message) {
   });
 }
 
-function populatePresets() {
-  const select = $("select-preset");
-  select.textContent = "";
+function populateSelectPresets(selectEl) {
+  selectEl.textContent = "";
   for (const preset of PROVIDER_PRESETS) {
     const opt = document.createElement("option");
     opt.value = preset.id;
     opt.textContent = preset.name;
-    select.appendChild(opt);
+    selectEl.appendChild(opt);
   }
 }
 
@@ -51,6 +52,8 @@ function renderConfig(cfg) {
   currentConfig = normalizeConfig(cfg);
 
   $("toggle-enabled").checked = currentConfig.enabled;
+  $("toggle-preview").checked = currentConfig.previewBeforeApply;
+  $("toggle-context").checked = currentConfig.contextAwareEnabled;
   $("toggle-floating").checked = currentConfig.showFloatingButton;
   $("toggle-hotkeys").checked = currentConfig.enableHotkeys;
   $("toggle-only-doubao").checked = currentConfig.onlyDoubao;
@@ -58,7 +61,7 @@ function renderConfig(cfg) {
   $("input-profile").value = currentConfig.userProfile;
   $("profile-count").textContent = `${currentConfig.userProfile.length} / ${MAX_PROFILE_LENGTH}`;
 
-  document.querySelectorAll(".style-card").forEach((btn) => {
+  document.querySelectorAll("#style-grid .style-card").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.style === currentConfig.style);
   });
 
@@ -81,6 +84,100 @@ async function persistPatch(patch, statusMsg = "已保存并立即生效") {
   }
 }
 
+// ------------------------------------------------------------------
+// 1.1 3 步快速引导向导
+// ------------------------------------------------------------------
+function setOnboardingVisible(visible) {
+  $("onboarding-view").hidden = !visible;
+  $("main-shell").hidden = visible;
+  if (visible) {
+    obDraftStyle = currentConfig.style || "plain";
+    syncOnboardingUI();
+    showOnboardingStep(1);
+  }
+}
+
+function syncOnboardingUI() {
+  document.querySelectorAll(".ob-style").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.style === obDraftStyle);
+  });
+  const useLlm = Boolean(currentConfig.llmEnabled && currentConfig.apiKey);
+  $("ob-mode-llm").checked = useLlm;
+  $("ob-mode-local").checked = !useLlm;
+  $("ob-key-box").hidden = !useLlm;
+  $("ob-preset").value = matchPresetId(currentConfig.baseUrl);
+  $("ob-api-key").value = currentConfig.apiKey || "";
+}
+
+function collectOnboardingDraft() {
+  const useLlm = $("ob-mode-llm").checked;
+  const preset = PROVIDER_PRESETS.find((p) => p.id === $("ob-preset").value);
+  return {
+    style: obDraftStyle,
+    llmEnabled: useLlm,
+    baseUrl: useLlm && preset && preset.baseUrl ? preset.baseUrl : currentConfig.baseUrl,
+    model: useLlm && preset && preset.model ? preset.model : currentConfig.model,
+    apiKey: useLlm ? $("ob-api-key").value.trim() : currentConfig.apiKey,
+  };
+}
+
+async function runOnboardingTry() {
+  const text = $("ob-try-input").value.trim();
+  if (!text) return;
+  const metaEl = $("ob-try-meta");
+  const outEl = $("ob-try-output");
+  metaEl.textContent = "⏳ 正在试改写...";
+  outEl.textContent = "请稍候...";
+
+  try {
+    const draft = collectOnboardingDraft();
+    const resp = await sendMessage({
+      type: "ENHANCE_TEXT",
+      payload: {
+        text,
+        site: "onboarding-demo",
+        skipHistory: true,
+        overrideConfig: draft,
+      },
+    });
+    if (resp && resp.ok) {
+      const engine = resp.source === "llm" ? "AI 改写" : "本地免费规则";
+      metaEl.textContent = `✓ ${engine} · ${resp.sceneName}（${resp.latencyMs}ms）`;
+      outEl.textContent = resp.enhanced;
+    } else {
+      metaEl.textContent = "提示";
+      outEl.textContent = (resp && (resp.reason || resp.error)) || "请尝试输入完整一句大白话";
+    }
+  } catch (err) {
+    metaEl.textContent = "试改写失败";
+    outEl.textContent = err instanceof Error ? err.message : String(err);
+  }
+}
+
+function showOnboardingStep(step) {
+  onboardingStep = Math.max(1, Math.min(3, step));
+  $("ob-step-badge").textContent = `快速上手 ${onboardingStep} / 3`;
+  for (let i = 1; i <= 3; i += 1) {
+    $(`ob-step-${i}`).classList.toggle("active", i === onboardingStep);
+  }
+  $("btn-ob-prev").disabled = onboardingStep === 1;
+  $("btn-ob-next").textContent = onboardingStep === 3 ? "完成并开始使用 ✓" : "下一步 →";
+  if (onboardingStep === 3) {
+    runOnboardingTry();
+  }
+}
+
+async function finishOnboarding(applyDraft) {
+  const patch = applyDraft
+    ? { ...collectOnboardingDraft(), onboardingCompleted: true }
+    : { onboardingCompleted: true };
+  await persistPatch(patch, "引导已完成，去豆包网页版试试「✨ 一键优化」吧！");
+  setOnboardingVisible(false);
+}
+
+// ------------------------------------------------------------------
+// 历史记录渲染
+// ------------------------------------------------------------------
 function formatTime(ts) {
   if (!ts) return "";
   const d = new Date(ts);
@@ -122,7 +219,7 @@ function renderHistory(keyword = "") {
     badge.className = `badge ${item.source === "llm" ? "badge-llm" : "badge-local"}`;
     badge.textContent = item.source === "llm" ? "AI" : "本地";
     left.appendChild(badge);
-    left.appendChild(document.createTextNode(item.sceneName || "日常解答"));
+    left.appendChild(document.createTextNode(`${item.sceneName || "日常解答"}${item.usedContext ? " · 含上文" : ""}`));
 
     const right = document.createElement("span");
     right.textContent = `${formatTime(item.timestamp)} · ${item.latencyMs || 0}ms`;
@@ -204,13 +301,19 @@ function bindEvents() {
   });
 
   // 风格卡片
-  document.querySelectorAll(".style-card").forEach((btn) => {
+  document.querySelectorAll("#style-grid .style-card").forEach((btn) => {
     btn.addEventListener("click", () => {
       persistPatch({ style: btn.dataset.style }, `已切换风格：${btn.querySelector(".style-name").textContent}`);
     });
   });
 
-  // 交互开关
+  // 交互与智能开关
+  $("toggle-preview").addEventListener("change", (e) => {
+    persistPatch({ previewBeforeApply: e.target.checked });
+  });
+  $("toggle-context").addEventListener("change", (e) => {
+    persistPatch({ contextAwareEnabled: e.target.checked });
+  });
   $("toggle-floating").addEventListener("change", (e) => {
     persistPatch({ showFloatingButton: e.target.checked });
   });
@@ -309,15 +412,55 @@ function bindEvents() {
       setFooterStatus("已清空全部改写历史");
     }
   });
+
+  // 1.1 新手引导事件
+  document.querySelectorAll(".ob-style").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      obDraftStyle = btn.dataset.style;
+      document.querySelectorAll(".ob-style").forEach((b) => {
+        b.classList.toggle("active", b.dataset.style === obDraftStyle);
+      });
+    });
+  });
+
+  $("ob-mode-local").addEventListener("change", () => {
+    $("ob-key-box").hidden = true;
+  });
+  $("ob-mode-llm").addEventListener("change", () => {
+    $("ob-key-box").hidden = false;
+  });
+
+  document.querySelectorAll(".chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("ob-try-input").value = btn.dataset.sample || "";
+      runOnboardingTry();
+    });
+  });
+
+  $("btn-ob-try").addEventListener("click", runOnboardingTry);
+  $("btn-ob-prev").addEventListener("click", () => showOnboardingStep(onboardingStep - 1));
+  $("btn-ob-next").addEventListener("click", () => {
+    if (onboardingStep < 3) {
+      showOnboardingStep(onboardingStep + 1);
+    } else {
+      finishOnboarding(true);
+    }
+  });
+  $("btn-ob-skip").addEventListener("click", () => finishOnboarding(false));
+  $("btn-reopen-ob").addEventListener("click", () => setOnboardingVisible(true));
 }
 
 async function init() {
-  populatePresets();
+  populateSelectPresets($("select-preset"));
+  populateSelectPresets($("ob-preset"));
   bindEvents();
   try {
     const resp = await sendMessage({ type: "GET_SETTINGS" });
     if (resp && resp.ok && resp.config) {
       renderConfig(resp.config);
+      if (!resp.config.onboardingCompleted) {
+        setOnboardingVisible(true);
+      }
     }
   } catch (err) {
     setFooterStatus(`加载配置失败：${err instanceof Error ? err.message : String(err)}`);

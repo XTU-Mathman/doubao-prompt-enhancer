@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Doubao Prompt Enhancer（豆包提问优化助手）",
   "short_name": "豆包优化助手",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "面向大众与长辈的网页 AI 提问优化伴生插件：在豆包等网页聊天框旁提供「✨ 一键优化」，支持 AI 双引擎改写、本地离线兜底、风格切换与一键撤回。",
   "icons": {
     "16": "icons/icon16.png",

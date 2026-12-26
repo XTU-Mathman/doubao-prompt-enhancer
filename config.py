@@ -80,6 +80,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "user_profile": "",
     "auto_start": False,
     "prefer_uia": True,
+    "onboarding_completed": False,
     "only_doubao_window": False,
     "window_title_keywords": ["豆包", "Doubao"],
     "breaker_fail_threshold": 3,
@@ -127,6 +128,7 @@ def _normalize_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     cfg["user_profile"] = str(cfg.get("user_profile", "")).strip()[:MAX_PROFILE_LENGTH]
     cfg["auto_start"] = bool(cfg.get("auto_start", False))
     cfg["prefer_uia"] = bool(cfg.get("prefer_uia", True))
+    cfg["onboarding_completed"] = bool(cfg.get("onboarding_completed", False))
 
     cfg["only_doubao_window"] = bool(cfg.get("only_doubao_window", False))
     kw = cfg.get("window_title_keywords", ["豆包", "Doubao"])
@@ -170,6 +172,10 @@ def load_config() -> Dict[str, Any]:
         else:
             # 检测到旧版明文密钥，加载时自动静默迁移为 DPAPI 密文
             need_migrate = True
+
+    # 兼容老用户已有配置文件：若旧 config.json 未显式记录 onboarding_completed 且已有 API Key，则不打扰老用户
+    if "onboarding_completed" not in raw and stored_key:
+        raw["onboarding_completed"] = True
 
     config = _normalize_config(raw)
 

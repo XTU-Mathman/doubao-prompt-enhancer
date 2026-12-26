@@ -80,6 +80,8 @@ class TestSecretStoreAndConfig(unittest.TestCase):
                 os.environ.pop("DOUBAO_ENHANCER_API_KEY", None)
                 loaded = config.load_config()
                 self.assertEqual(loaded["api_key"], "sk-legacy-plain")
+                # 老用户已有 API Key 时静默标记 onboarding_completed=True，不反复弹窗打扰
+                self.assertTrue(loaded["onboarding_completed"])
 
                 if sys.platform == "win32":
                     with open(cfg_path, "r", encoding="utf-8") as f:
@@ -152,13 +154,19 @@ class TestTemplatesAndLLM(unittest.TestCase):
             }
         )
         with mock.patch.object(urllib.request, "urlopen", side_effect=fake_ok):
-            out, meta = rw.rewrite_with_meta("我妈血糖高能吃西瓜吗", "饮食忌口", ["长辈/老人"])
+            out, meta = rw.rewrite_with_meta(
+                "我妈血糖高能吃西瓜吗",
+                "饮食忌口",
+                ["长辈/老人"],
+                context="上一轮在讨论低糖水果选择",
+            )
         self.assertEqual(out, "我妈血糖高，能吃西瓜吗？")
         self.assertEqual(meta["total_tokens"], 130)
         self.assertEqual(meta["style"], "detailed")
         user_msg = captured["body"]["messages"][1]["content"]
         self.assertIn("详细步骤", user_msg)
         self.assertIn("老人有高血糖", user_msg)
+        self.assertIn("上文(仅补全代词指代，勿复述回答):上一轮在讨论低糖水果选择", user_msg)
 
         def fake_err(req, timeout=None):
             raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
