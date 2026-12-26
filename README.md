@@ -147,8 +147,15 @@ doubao-prompt-enhancer/
 │   └── app.ico         # v2.4 多分辨率蓝白星光应用图标
 ├── scripts/
 │   └── generate_icon.py# v2.4 图标生成脚本
+├── mcp_server/             # v3.0 标准 MCP Server（JSON-RPC 2.0 over stdio，零新增依赖）
+│   ├── __init__.py
+│   ├── __main__.py         # `python -m mcp_server` 启动入口
+│   ├── handlers.py         # 5 Tools / 3 Resources / 2 Prompts 核心处理器
+│   ├── server.py           # JSON-RPC 2.0 分发与纯净 stdio 传输循环
+│   └── README.md           # Cursor / Claude Desktop 接入指南
 ├── tests/
-│   └── test_core.py    # v2.4 核心单元测试套件（标准库 unittest）
+│   ├── test_core.py        # 核心模块单元测试（标准库 unittest）
+│   └── test_mcp_server.py  # v3.0 MCP 协议单测与真实子进程 stdio 端到端测试
 ├── eval/
 │   ├── dataset.json        # 58 条评测集（30 标准 + 18 对抗口语 + 10 边界负样本）
 │   ├── profile_cases.json  # v2.5 6 条背景记忆防串味专项测试集
@@ -255,7 +262,36 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 
 ---
 
-## 八、 后续演进规划（Roadmap）
+## 八、 v3.0 标准 MCP Server 能力层
+
+从「Windows 桌面伴生外挂」演进为可复用的 **标准 MCP（Model Context Protocol）能力服务**（详见 [mcp_server/README.md](mcp_server/README.md)）：
+
+* **零新增依赖**：纯 Python 标准库实现 JSON-RPC 2.0 over stdio 协议栈，运行日志严格隔离至 `stderr`，`stdout` 纯净输出协议帧；
+* **三大标准原语全覆盖**：
+  * **5 个 Tools**：`enhance_prompt`（支持 `auto`/`local`/`llm` 双引擎降级）、`classify_intent`、`get_user_profile`（脱敏）、`update_user_profile`、`search_rewrite_history`；
+  * **3 个 Resources**：`doubao-enhancer://profile`、`doubao-enhancer://scenes`、`doubao-enhancer://history/recent`；
+  * **2 个 Prompts**：`enhance_for_elders`、`rewrite_with_style`。
+
+### Cursor / Claude Desktop / 通用 MCP 客户端接入示例
+
+```json
+{
+  "mcpServers": {
+    "doubao-prompt-enhancer": {
+      "command": "python",
+      "args": ["-m", "mcp_server"],
+      "cwd": "C:/Users/ASUS/Desktop/ku/实习/doubao-prompt-enhancer",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
+```
+
+---
+
+## 九、 演进历程与后续规划（Roadmap）
 
 * **v1.0（已完成）**：纯本地零 API 伴生插件。
 * **v2.0（已完成）**：端云协同双引擎、熔断降级、前台窗口检测。
@@ -264,5 +300,5 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v2.3（已完成）**：切窗 HWND 防误贴保护、全格式剪贴板无损快照保护（文本/截图/文件/富文本）、Windows 原生 UIA 直读直写（含写后校验与自动回落）。
 * **v2.4（已完成）**：单实例互斥锁、滚动日志落盘、API Key 本地 DPAPI 加密与自动迁移、改写历史记录面板、自定义 `.ico` 图标、`MIT LICENSE`、`unittest` 套件与 GitHub Actions CI/CD。
 * **v2.5（已完成）**：Prompt 精简压缩（总 Token **-46.5%**、平均延迟 **702 ms**）、58 条对抗与边界测试集、独立强模型 `qwen-plus` 随机顺序盲评、端到端下游首轮回答胜率评测与背景记忆防串味专项评测。
-* **v3.0（豆包生态深度集成）**：
-  * 探索结合豆包开放平台的 **MCP（Model Context Protocol）协议** 与**对话内问询卡片（Widget）**，将个人高频场景偏好与增强策略扩展至多端云同步。
+* **v3.0（已完成）**：标准 MCP Server 能力层（JSON-RPC 2.0 over stdio，暴露 5 Tools / 3 Resources / 2 Prompts，支持 Cursor / Claude Desktop 等任意 MCP 客户端直接接入）。
+* **后续规划**：探索 Chrome / Edge 浏览器扩展版（面向豆包网页版输入框悬浮按钮）与 Ollama 本地离线小模型三级降级。

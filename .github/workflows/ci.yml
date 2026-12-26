@@ -29,7 +29,7 @@ jobs:
 
       - name: Syntax check (py_compile)
         run: |
-          python -m py_compile main.py config.py autostart.py clipboard_guard.py uia_bridge.py window_guard.py llm_rewriter.py settings_window.py history_store.py history_window.py logger.py secret_store.py single_instance.py templates.py ui_feedback.py scripts/generate_icon.py eval/benchmark.py
+          python -m py_compile main.py config.py autostart.py clipboard_guard.py uia_bridge.py window_guard.py llm_rewriter.py settings_window.py history_store.py history_window.py logger.py secret_store.py single_instance.py templates.py ui_feedback.py scripts/generate_icon.py eval/benchmark.py mcp_server/__init__.py mcp_server/__main__.py mcp_server/handlers.py mcp_server/server.py tests/test_core.py tests/test_mcp_server.py
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

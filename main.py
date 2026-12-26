@@ -1,5 +1,5 @@
 """
-豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v2.5
+豆包桌面端“意图增强”伴生插件（Doubao Prompt Enhancer）v3.0
 端云协同双引擎 + 可视化设置热重载 + 个人背景记忆 + 改写风格切换 + 开机自启动
 + 切窗 HWND 防误贴 + 全格式剪贴板无损快照保护 + Windows 原生 UIA 直读直写
 + 单实例互斥锁 + 滚动日志落盘 + API Key DPAPI 本地加密 + 改写历史记录面板
@@ -565,7 +565,7 @@ class DoubaoEnhancerApp:
     # ------------------------------------------------------------------
     def run(self) -> None:
         logger.info("=" * 56)
-        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v2.5 启动")
+        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v3.0 启动")
         logger.info(f"[引擎] {self._get_engine_label()}")
         logger.info(
             f"[交互] UIA 直读直写：{'开' if self._config.get('prefer_uia', True) else '关'} | "
@@ -583,7 +583,7 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v2.5 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v3.0 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
 
         try:
