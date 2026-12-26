@@ -34,7 +34,10 @@ jobs:
 
       - name: Syntax check (py_compile)
         run: |
-          python -m py_compile main.py config.py autostart.py clipboard_guard.py hotkey_manager.py uia_bridge.py window_guard.py llm_rewriter.py onboarding_window.py settings_window.py history_store.py history_window.py logger.py secret_store.py single_instance.py templates.py ui_feedback.py scripts/generate_icon.py eval/benchmark.py mcp_server/__init__.py mcp_server/__main__.py mcp_server/handlers.py mcp_server/server.py tests/test_core.py tests/test_mcp_server.py
+          python -m py_compile main.py config.py shared_loader.py pii_guard.py enhancer_pipeline.py autostart.py clipboard_guard.py hotkey_manager.py uia_bridge.py window_guard.py llm_rewriter.py onboarding_window.py settings_window.py history_store.py history_window.py logger.py secret_store.py single_instance.py templates.py ui_feedback.py scripts/generate_icon.py scripts/sync_shared.py eval/benchmark.py mcp_server/__init__.py mcp_server/__main__.py mcp_server/handlers.py mcp_server/server.py tests/test_core.py tests/test_mcp_server.py
+
+      - name: Verify cross-platform shared spec sync
+        run: python scripts/sync_shared.py --check
 
       - name: Run Python unit tests
         run: python -m unittest discover -s tests -v

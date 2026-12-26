@@ -144,7 +144,7 @@ class TestTemplatesAndLLM(unittest.TestCase):
             {
                 "llm_enabled": True,
                 "api_key": "test",
-                "base_url": "http://example.invalid/v1",
+                "base_url": "https://example.invalid/v1",
                 "model": "demo-model",
                 "style": "detailed",
                 "profile_enabled": True,
@@ -555,6 +555,129 @@ class TestV33HotkeyAndClipboardEvents(unittest.TestCase):
                 self.assertEqual(len(registered), 0)
             finally:
                 mgr.stop()
+
+
+class TestV35PrivacyAndArchitecture(unittest.TestCase):
+    def test_pii_mask_and_restore(self):
+        import pii_guard
+
+        raw = "我妈身份证11010119550812345X，手机13812345678，银行卡6222 0202 1234 5678，邮箱test@example.com，怎么办备案"
+        masked, mapping = pii_guard.mask_pii(raw)
+        self.assertNotIn("11010119550812345X", masked)
+        self.assertNotIn("13812345678", masked)
+        self.assertNotIn("6222 0202 1234 5678", masked)
+        self.assertNotIn("test@example.com", masked)
+        self.assertIn("[证件号1]", masked)
+        self.assertIn("[卡号1]", masked)
+        self.assertIn("[手机号1]", masked)
+        self.assertIn("[邮箱1]", masked)
+        self.assertEqual(pii_guard.restore_pii(masked, mapping), raw)
+        self.assertEqual(set(pii_guard.summarize_masked_types(mapping)), {"证件号", "卡号", "手机号", "邮箱"})
+
+    def test_https_security_and_privacy_audit(self):
+        ok_http, err_http = config.validate_endpoint_security("http://remote.example.com/v1", "sk-secret")
+        self.assertFalse(ok_http)
+        self.assertIn("安全拦截", err_http)
+
+        ok_local, _ = config.validate_endpoint_security("http://localhost:11434/v1", "")
+        self.assertTrue(ok_local)
+
+        ok_https, _ = config.validate_endpoint_security("https://api.deepseek.com/v1", "sk-secret")
+        self.assertTrue(ok_https)
+
+        lvl_local, _ = config.describe_privacy_mode({"llm_enabled": False})
+        self.assertEqual(lvl_local, "local")
+        lvl_ollama, _ = config.describe_privacy_mode(
+            {"llm_enabled": True, "api_key": "", "base_url": "http://localhost:11434/v1"}
+        )
+        self.assertEqual(lvl_ollama, "ollama")
+        lvl_cloud, msg_cloud = config.describe_privacy_mode(
+            {"llm_enabled": True, "api_key": "sk-1", "base_url": "https://api.deepseek.com/v1"}
+        )
+        self.assertEqual(lvl_cloud, "cloud")
+        self.assertIn("api.deepseek.com", msg_cloud)
+        lvl_warn, _ = config.describe_privacy_mode(
+            {"llm_enabled": True, "api_key": "sk-1", "base_url": "http://remote.example.com/v1"}
+        )
+        self.assertEqual(lvl_warn, "warn")
+
+    def test_enhancer_pipeline_pii_e2e_and_https_block(self):
+        from enhancer_pipeline import EnhancerPipeline
+
+        captured_user_msg = []
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_ok(req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            captured_user_msg.append(body["messages"][1]["content"])
+            return FakeResp(
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "请问我妈用手机号[手机号1]和身份证[证件号1]怎么手机办理异地就医备案？请分步说明。"
+                                }
+                            }
+                        ],
+                        "usage": {"total_tokens": 180},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            )
+
+        pipeline = EnhancerPipeline(
+            {
+                "llm_enabled": True,
+                "api_key": "sk-test",
+                "base_url": "https://api.example.invalid/v1",
+                "model": "demo-model",
+                "style": "plain",
+                "profile_enabled": False,
+            }
+        )
+        raw_input = "我妈13899998888身份证110101195508123456异地就医备案怎么办理"
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_ok):
+            res = pipeline.process(raw_input)
+
+        self.assertTrue(res.ok)
+        self.assertEqual(res.engine, "AI 改写")
+        self.assertEqual(res.pii_masked_count, 2)
+        # 校验发给云端的报文与本地日志预览均不包含任何明文 PII
+        self.assertNotIn("13899998888", captured_user_msg[0])
+        self.assertNotIn("110101195508123456", captured_user_msg[0])
+        self.assertNotIn("13899998888", res.safe_original_preview)
+        # 校验最终返回给用户的文本已无损还原
+        self.assertIn("13899998888", res.enhanced_text)
+        self.assertIn("110101195508123456", res.enhanced_text)
+
+        # 验证非 HTTPS 远端地址会被拦截并自动降级本地规则
+        bad_pipeline = EnhancerPipeline(
+            {
+                "llm_enabled": True,
+                "api_key": "sk-test",
+                "base_url": "http://insecure.example.invalid/v1",
+                "model": "demo-model",
+            }
+        )
+        res_bad = bad_pipeline.process("我妈血糖高能吃西瓜吗")
+        self.assertTrue(res_bad.ok)
+        self.assertEqual(res_bad.engine, "本地规则（AI 降级）")
+        self.assertIn("安全拦截", res_bad.fallback_error)
+
+    def test_shared_spec_in_sync(self):
+        from scripts import sync_shared
+
+        expected = sync_shared.render_shared_js()
+        with open(sync_shared.TARGET_JS_PATH, "r", encoding="utf-8") as f:
+            actual = f.read()
+        self.assertEqual(actual.replace("\r\n", "\n"), expected.replace("\r\n", "\n"))
 
 
 if __name__ == "__main__":

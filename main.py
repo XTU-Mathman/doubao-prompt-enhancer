@@ -26,16 +26,22 @@ from clipboard_guard import (
     set_clipboard_text,
     wait_for_clipboard_change,
 )
-from config import STYLE_OPTIONS, get_config_path, get_style_info, load_config, save_config
+from config import (
+    STYLE_OPTIONS,
+    describe_privacy_mode,
+    get_config_path,
+    get_style_info,
+    load_config,
+    save_config,
+)
+from enhancer_pipeline import EnhancerPipeline
 from history_store import append_history
 from history_window import HistoryDialog
 from hotkey_manager import Win32HotkeyManager, send_ctrl_combo, wait_modifiers_released
-from llm_rewriter import LLMRewriter
 from logger import get_log_dir, get_logger, setup_logging
 from onboarding_window import OnboardingWizard
 from settings_window import SettingsDialog
 from single_instance import SingleInstanceGuard, notify_already_running
-from templates import build_enhanced_prompt, should_enhance
 from ui_feedback import ToastManager, create_tray_icon_image
 from uia_bridge import try_read_focused_text, try_write_focused_text
 from window_guard import (
@@ -59,7 +65,7 @@ class DoubaoEnhancerApp:
         self._hotkey_mgr = Win32HotkeyManager()
         self._hotkey_registered: bool = False
         self._config: Dict[str, Any] = load_config()
-        self._llm = LLMRewriter(self._config)
+        self._pipeline = EnhancerPipeline(self._config)
         self._hotkey: str = str(self._config.get("hotkey", "alt+q"))
         self._undo_hotkey: str = str(self._config.get("undo_hotkey", "alt+z"))
         self._last_original: str = ""  # 上一次原始输入，用于 Alt+Z 一键还原
@@ -115,51 +121,25 @@ class DoubaoEnhancerApp:
                 read_channel = "剪贴板"
                 already_selected = True
 
-            # 4. 防误触与边界校验
-            allowed, reason = should_enhance(raw_text)
-            if not allowed:
-                logger.info(f"[跳过] {reason}")
-                return
-            if self._last_output and raw_text.strip() == self._last_output.strip():
-                logger.info("[跳过] 内容为上一次增强结果，防止重复增强")
-                return
-
-            # 5. 读取当前风格与背景记忆，执行本地意图识别（兼作 AI 提示与降级兜底）
-            cleaned_text = raw_text.strip()
-            style = str(self._config.get("style", "plain"))
-            _, style_label, _, _ = get_style_info(style)
-            active_profile = (
-                str(self._config.get("user_profile", ""))
-                if self._config.get("profile_enabled", False)
-                else ""
+            # 4. 委托无 GUI 核心流水线执行：边界校验 -> PII 本地脱敏 -> L1 AI/L2 本地 -> PII 还原
+            result = self._pipeline.process(
+                raw_text=raw_text,
+                last_output=self._last_output,
+                on_llm_start=lambda: self._toast.show("⏳ 正在智能优化提示词..."),
             )
+            if not result.ok:
+                logger.info(f"[跳过] {result.skip_reason}")
+                return
 
-            local_text, scene_id, scene_name, tags = build_enhanced_prompt(
-                cleaned_text, style=style, user_profile=active_profile
-            )
-            enhanced_text = local_text
-            engine = "本地规则"
-            cost_info = ""
+            cleaned_text = result.original_text
+            enhanced_text = result.enhanced_text
+            engine = result.engine
+            scene_id = result.scene_id
+            scene_name = result.scene_name
+            style_label = result.style_label
+            cost_info = result.cost_info
 
-            # 5.1 优先云端 AI 语义改写，失败/超时/熔断时自动降级到本地规则
-            if self._llm.configured:
-                self._toast.show("⏳ 正在智能优化提示词...")
-                started = time.time()
-                try:
-                    enhanced_text = self._llm.rewrite(
-                        cleaned_text,
-                        scene_name,
-                        tags,
-                        style=style,
-                        user_profile=active_profile,
-                    )
-                    engine = "AI 改写"
-                    cost_info = f" ({time.time() - started:.1f}s)"
-                except Exception as exc:
-                    engine = "本地规则（AI 降级）"
-                    logger.warning(f"[降级] 云端改写失败，已切换本地规则: {exc}")
-
-            # 6. 切窗防误贴检查：若等待 AI 改写期间用户切换了窗口，绝不盲目粘贴覆盖新窗口
+            # 5. 切窗防误贴检查：若等待 AI 改写期间用户切换了窗口，绝不盲目粘贴覆盖新窗口
             if not is_same_foreground_window(origin_hwnd):
                 self._last_original = cleaned_text
                 self._last_output = enhanced_text
@@ -183,7 +163,7 @@ class DoubaoEnhancerApp:
                 )
                 return
 
-            # 7. 回填阶段：优先 UIA 直写（含写后读回校验），失败自动回落全格式无损快照 + Ctrl+V
+            # 6. 回填阶段：优先 UIA 直写（含写后读回校验），失败自动回落全格式无损快照 + Ctrl+V
             uia_write_ok = False
             if prefer_uia:
                 uia_write_ok = try_write_focused_text(enhanced_text)
@@ -200,7 +180,7 @@ class DoubaoEnhancerApp:
                 send_ctrl_combo("v")
                 write_channel = "剪贴板"
 
-            # 8. 记录原文、结果与历史记录
+            # 7. 记录原文、结果与历史记录（日志使用脱敏预览，绝不记录明文 PII）
             self._last_original = cleaned_text
             self._last_output = enhanced_text
             try:
@@ -215,17 +195,18 @@ class DoubaoEnhancerApp:
             except Exception as exc:
                 logger.warning(f"[历史] 写入历史记录失败: {exc}")
 
+            pii_toast = f" · 🛡️已脱敏{result.pii_masked_count}项" if result.pii_masked_count > 0 else ""
             self._toast.show(
-                f"✨ {engine}{cost_info} ·【{scene_name}】({style_label} · {self._undo_hotkey.upper()} 还原)"
+                f"✨ {engine}{cost_info} ·【{scene_name}】({style_label}{pii_toast} · {self._undo_hotkey.upper()} 还原)"
             )
 
-            tag_info = f" | 标签：{','.join(tags)}" if tags else ""
-            mem_info = " | 记忆：开" if active_profile.strip() else ""
-            preview = cleaned_text.replace("\n", " ")[:28]
+            tag_info = f" | 标签：{','.join(result.tags)}" if result.tags else ""
+            mem_info = " | 记忆：开" if result.profile_used else ""
+            pii_log = f" | PII脱敏：{','.join(result.pii_types)}" if result.pii_masked_count > 0 else ""
             logger.info(
                 f"[成功] 引擎：{engine}{cost_info} | 通道：{read_channel}->{write_channel} | "
-                f"场景：【{scene_name}】({scene_id}) | 风格：{style_label}{mem_info}{tag_info} | "
-                f"原句：{preview}{'...' if len(cleaned_text) > 28 else ''}"
+                f"场景：【{scene_name}】({scene_id}) | 风格：{style_label}{mem_info}{pii_log}{tag_info} | "
+                f"原句：{result.safe_original_preview}{'...' if len(cleaned_text) > 28 else ''}"
             )
 
         except Exception:
@@ -360,7 +341,7 @@ class DoubaoEnhancerApp:
             return False, err
 
         self._config = dict(new_config)
-        self._llm = LLMRewriter(self._config)
+        self._pipeline.update_config(self._config)
 
         if self._tray_icon is not None:
             self._tray_icon.title = f"豆包意图增强器 ({self._hotkey.upper()})"
@@ -391,7 +372,7 @@ class DoubaoEnhancerApp:
             if self._config.get("profile_enabled", False) and str(self._config.get("user_profile", "")).strip()
             else ""
         )
-        if self._llm.configured:
+        if self._pipeline.llm.configured:
             return f"引擎：AI 改写（{self._config.get('model')}）· 风格：{style_label}{mem_suffix}"
         return f"引擎：本地规则 · 风格：{style_label}{mem_suffix}"
 
@@ -422,7 +403,7 @@ class DoubaoEnhancerApp:
             return
 
         self._config = saved
-        self._llm = LLMRewriter(self._config)
+        self._pipeline.update_config(self._config)
         icon.update_menu()
         logger.info(f"[风格] 已切换为：【{style_label}】({style_id})")
         self._toast.show(f"✨ 已切换风格：【{style_label}】")
@@ -568,9 +549,11 @@ class DoubaoEnhancerApp:
     # 启动入口
     # ------------------------------------------------------------------
     def run(self) -> None:
+        _, privacy_summary = describe_privacy_mode(self._config)
         logger.info("=" * 56)
-        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v3.3 启动")
+        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v3.5 启动")
         logger.info(f"[引擎] {self._get_engine_label()}")
+        logger.info(f"[隐私] {privacy_summary}")
         logger.info(
             f"[交互] Win32 RegisterHotKey 无钩子热键：开 | 剪贴板序列号事件等待：开 | "
             f"UIA 直读直写：{'开' if self._config.get('prefer_uia', True) else '关'} | "
@@ -588,7 +571,7 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v3.3 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v3.5 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
         if not self._config.get("onboarding_completed", False):
             self._open_onboarding()

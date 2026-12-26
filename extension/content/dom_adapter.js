@@ -121,7 +121,7 @@
     return null;
   }
 
-  function findPrimaryChatInput(doc, win) {
+  function findPrimaryChatInput(doc, win, siteProfile) {
     const d = doc || (typeof document !== "undefined" ? document : null);
     const w = win || (typeof window !== "undefined" ? window : null);
     if (!d) return null;
@@ -129,6 +129,28 @@
     if (d.activeElement) {
       const focused = resolveEditableAncestor(d.activeElement, w);
       if (focused) return focused;
+    }
+
+    // 优先尝试站点专属精准选择器（豆包 / ChatGPT / DeepSeek / Claude / Kimi / Gemini 等）
+    const profile =
+      siteProfile ||
+      (root.DoubaoSiteProfiles && w && w.location
+        ? root.DoubaoSiteProfiles.getSiteProfile(w.location.hostname)
+        : null);
+    if (profile && Array.isArray(profile.inputSelectors) && profile.inputSelectors.length > 0) {
+      for (const selector of profile.inputSelectors) {
+        try {
+          const matched = Array.from(d.querySelectorAll(selector)).filter((el) =>
+            isEditableCandidate(el, w)
+          );
+          if (matched.length > 0) {
+            matched.sort((a, b) => scoreChatInput(b, w) - scoreChatInput(a, w));
+            return matched[0];
+          }
+        } catch {
+          // ignore unsupported selector in older browsers
+        }
+      }
     }
 
     const selectors = [
@@ -290,11 +312,21 @@
     "article",
   ];
 
-  function extractRecentContext(doc, inputEl, maxChars = 140) {
+  function extractRecentContext(doc, inputEl, maxChars = 140, siteProfile = null) {
     const d = doc || (typeof document !== "undefined" ? document : null);
     if (!d || typeof d.querySelectorAll !== "function") return "";
 
-    const nodes = Array.from(d.querySelectorAll(MESSAGE_SELECTORS.join(",")));
+    const profile =
+      siteProfile ||
+      (root.DoubaoSiteProfiles && typeof window !== "undefined" && window.location
+        ? root.DoubaoSiteProfiles.getSiteProfile(window.location.hostname)
+        : null);
+    const mergedSelectors =
+      profile && Array.isArray(profile.messageSelectors) && profile.messageSelectors.length > 0
+        ? [...profile.messageSelectors, ...MESSAGE_SELECTORS]
+        : MESSAGE_SELECTORS;
+
+    const nodes = Array.from(d.querySelectorAll(mergedSelectors.join(",")));
     const snippets = [];
 
     for (let i = nodes.length - 1; i >= 0 && snippets.length < 2; i -= 1) {

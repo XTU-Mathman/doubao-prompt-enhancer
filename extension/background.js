@@ -89,6 +89,7 @@ async function handleEnhanceText(payload) {
   let source = "local";
   let fallbackReason = "";
   let tokens = 0;
+  let piiMaskedCount = 0;
 
   if (isLLMConfigured(cfg)) {
     try {
@@ -103,6 +104,7 @@ async function handleEnhanceText(payload) {
       finalText = llmRes.content;
       source = "llm";
       tokens = llmRes.meta.totalTokens || 0;
+      piiMaskedCount = llmRes.meta.piiMaskedCount || 0;
     } catch (err) {
       fallbackReason = err instanceof Error ? err.message : String(err);
     }
@@ -143,6 +145,7 @@ async function handleEnhanceText(payload) {
     tags: localRes.tags,
     style: cfg.style,
     usedContext: Boolean(activeContext),
+    piiMaskedCount,
     latencyMs,
     tokens,
     fallbackReason,

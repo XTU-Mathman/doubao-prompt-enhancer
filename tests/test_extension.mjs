@@ -7,14 +7,19 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_CONFIG,
+  describePrivacyMode,
+  extractOriginPattern,
+  isBuiltInHostPermission,
   isDoubaoHost,
   isLocalEndpoint,
   normalizeConfig,
+  validateEndpointSecurity,
 } from "../extension/core/config_schema.js";
 import {
   isFollowUpQuery,
   sanitizeContext,
 } from "../extension/core/context_detector.js";
+import { maskPII, restorePII } from "../extension/core/pii_guard.js";
 import {
   TEMPLATE_MARKER,
   buildEnhancedPrompt,
@@ -44,8 +49,11 @@ test("Manifest V3 结构与所有引用资源文件完整存在", () => {
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.background.type, "module");
 
-  // 最小权限检查：不申请剪贴板或 tabs 等多余权限
+  // 最小权限检查：不申请剪贴板或 tabs 等多余权限，且 host_permissions 不包含全网通配符
   assert.deepEqual(manifest.permissions, ["storage"]);
+  assert.ok(!manifest.host_permissions.includes("https://*/*"), "host_permissions 不应申请全网通配符");
+  assert.ok(!manifest.host_permissions.includes("http://*/*"), "host_permissions 不应申请全网通配符");
+  assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
 
   // 检查图标文件存在且非空
   for (const relPath of Object.values(manifest.icons)) {
@@ -91,6 +99,60 @@ test("配置规范化、本地 Ollama 端点识别与豆包域名判断", () => 
   assert.equal(cfg.contextAwareEnabled, true);
   assert.equal(cfg.previewBeforeApply, true);
   assert.equal(cfg.onboardingCompleted, false);
+
+  // 5.3 内置域名白名单与单域名动态权限解析校验
+  assert.equal(isBuiltInHostPermission("https://dashscope.aliyuncs.com/compatible-mode/v1"), true);
+  assert.equal(isBuiltInHostPermission("https://demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"), true);
+  assert.equal(isBuiltInHostPermission("https://api.deepseek.com/v1"), true);
+  assert.equal(isBuiltInHostPermission("http://localhost:11434/v1"), true);
+  assert.equal(isBuiltInHostPermission("https://openrouter.ai/api/v1"), false);
+  assert.equal(isBuiltInHostPermission("http://evil.example.com/v1"), false);
+
+  assert.equal(extractOriginPattern("https://openrouter.ai/api/v1"), "https://openrouter.ai/*");
+  assert.equal(extractOriginPattern("http://192.168.1.5:8000/v1"), "http://192.168.1.5/*");
+  assert.equal(extractOriginPattern("javascript:alert(1)"), "");
+});
+
+test("主流 AI 站点精准适配表（豆包 / DeepSeek / ChatGPT / Claude / Kimi / Gemini）", () => {
+  const { getSiteProfile } = require(path.join(EXTENSION_DIR, "content", "site_profiles.js"));
+  const adapter = require(path.join(EXTENSION_DIR, "content", "dom_adapter.js"));
+
+  const doubao = getSiteProfile("www.doubao.com");
+  assert.equal(doubao.id, "doubao");
+  assert.ok(doubao.inputSelectors.length > 0);
+  assert.ok(doubao.messageSelectors.length > 0);
+  assert.equal(typeof doubao.defaultOffset.dx, "number");
+  assert.equal(typeof doubao.defaultOffset.dy, "number");
+
+  assert.equal(getSiteProfile("chat.deepseek.com").id, "deepseek");
+  assert.equal(getSiteProfile("chatgpt.com").id, "chatgpt");
+  assert.equal(getSiteProfile("claude.ai").id, "claude");
+  assert.equal(getSiteProfile("kimi.moonshot.cn").id, "kimi");
+  assert.equal(getSiteProfile("gemini.google.com").id, "gemini");
+  assert.equal(getSiteProfile("unknown.example.com").id, "generic");
+
+  // 验证站点专属选择器优先命中
+  const specialInput = {
+    nodeType: 1,
+    tagName: "TEXTAREA",
+    value: "测试",
+    disabled: false,
+    readOnly: false,
+    parentElement: null,
+    id: "",
+    getAttribute: (k) => (k === "data-testid" ? "chat_input_input" : null),
+    getBoundingClientRect: () => ({ left: 200, top: 600, width: 600, height: 60, right: 800, bottom: 660 }),
+  };
+  const mockWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  };
+  const mockDoc = {
+    activeElement: null,
+    querySelectorAll: (sel) => (sel === '[data-testid="chat_input_input"]' ? [specialInput] : []),
+  };
+  assert.equal(adapter.findPrimaryChatInput(mockDoc, mockWin, doubao), specialInput);
 });
 
 test("多轮追问上下文感知：精准识别指代追问并过滤噪音，完整独立句不误带历史", () => {
@@ -298,6 +360,72 @@ test("LLM 客户端改写、引号清理、熔断器冷却与测试连接", asyn
     ollamaFetch
   );
   assert.ok(testRes.content.includes("西瓜"));
+});
+
+test("6.1 & 6.2 本地 PII 脱敏还原与非 HTTPS 明文远端强拦截", async () => {
+  const raw = "我爸手机13912345678身份证11010119550812345X银行卡6222 0202 1234 5678邮箱foo@bar.com异地就医怎么备案";
+  const { masked, mapping, count } = maskPII(raw);
+  assert.equal(count, 4);
+  assert.ok(!masked.includes("13912345678"));
+  assert.ok(!masked.includes("11010119550812345X"));
+  assert.ok(!masked.includes("6222 0202 1234 5678"));
+  assert.ok(!masked.includes("foo@bar.com"));
+  assert.equal(restorePII(masked, mapping), raw);
+
+  // 验证 rewriteWithLLM 发往云端的 payload 已脱敏，且返回结果已还原
+  let sentBody = "";
+  const piiFetch = async (_url, opts) => {
+    sentBody = opts.body;
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          choices: [{ message: { content: "请问手机[手机号1]和身份证[证件号1]如何办异地就医备案？" } }],
+          usage: { total_tokens: 150 },
+        };
+      },
+    };
+  };
+  const piiRes = await rewriteWithLLM({
+    config: { ...DEFAULT_CONFIG, apiKey: "sk-test", baseUrl: "https://api.deepseek.com/v1" },
+    text: "我爸手机13912345678身份证11010119550812345X异地就医备案",
+    fetchImpl: piiFetch,
+  });
+  assert.ok(!sentBody.includes("13912345678"));
+  assert.ok(!sentBody.includes("11010119550812345X"));
+  assert.ok(piiRes.content.includes("13912345678"));
+  assert.ok(piiRes.content.includes("11010119550812345X"));
+  assert.equal(piiRes.meta.piiMaskedCount, 2);
+
+  // 验证非 HTTPS 远端地址强拦截与隐私模式审计
+  assert.equal(validateEndpointSecurity("http://remote.example.com/v1", "sk-secret").ok, false);
+  assert.equal(validateEndpointSecurity("http://localhost:11434/v1", "").ok, true);
+  assert.equal(validateEndpointSecurity("https://api.deepseek.com/v1", "sk-secret").ok, true);
+
+  await assert.rejects(
+    () =>
+      rewriteWithLLM({
+        config: { ...DEFAULT_CONFIG, apiKey: "sk-secret", baseUrl: "http://remote.example.com/v1" },
+        text: "测试问题",
+        fetchImpl: piiFetch,
+      }),
+    /安全拦截/
+  );
+
+  assert.equal(describePrivacyMode({ ...DEFAULT_CONFIG, llmEnabled: false }).level, "local");
+  assert.equal(
+    describePrivacyMode({ ...DEFAULT_CONFIG, apiKey: "", baseUrl: "http://localhost:11434/v1" }).level,
+    "ollama"
+  );
+  assert.equal(
+    describePrivacyMode({ ...DEFAULT_CONFIG, apiKey: "sk-1", baseUrl: "https://api.deepseek.com/v1" }).level,
+    "cloud"
+  );
+  assert.equal(
+    describePrivacyMode({ ...DEFAULT_CONFIG, apiKey: "sk-1", baseUrl: "http://remote.example.com/v1" }).level,
+    "warn"
+  );
 });
 
 test("DOM 适配器精准探测主聊天输入框并兼容 textarea / contenteditable 读写", () => {

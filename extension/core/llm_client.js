@@ -6,14 +6,16 @@
  * - 内置连续失败熔断器，故障期间快速回落至本地规则引擎
  */
 
-import { getStyleInfo, isLocalEndpoint, normalizeConfig } from "./config_schema.js";
+import {
+  getStyleInfo,
+  isLocalEndpoint,
+  normalizeConfig,
+  validateEndpointSecurity,
+} from "./config_schema.js";
+import { maskPII, restorePII } from "./pii_guard.js";
+import { SHARED_PROMPTS } from "./shared_spec.js";
 
-export const SYSTEM_PROMPT =
-  "你是提问改写器，不是问答助手。只输出改写后的第一人称提问，绝不输出答案、步骤、建议或解释：\n" +
-  "1. 完整保留原句中的人物、症状、物体和核心疑问，严禁擅自臆测病因或编造细节；缺信息则写“请先按常见情况回答”；\n" +
-  "2. 自然口语、禁用八股模板，按题型只提1~2条给目标AI的输出要求（如先给结论/分步骤/给文案）；\n" +
-  "3. 风格要求仅转述给目标AI；背景逐项判断仅相关时融入；若有上文仅用来补全原句代词指代，勿复述回答；\n" +
-  "4. 长度不超过原句3倍且不超过120字，不加引号或前缀。";
+export const SYSTEM_PROMPT = SHARED_PROMPTS.system_prompt;
 
 export class CircuitBreaker {
   constructor(failThreshold = 3, cooldownSec = 60, nowFn = () => Date.now()) {
@@ -122,6 +124,10 @@ export async function callChatCompletion({
   if (!cfg.apiKey && !isLocalEndpoint(cfg.baseUrl)) {
     throw new Error("未配置 API Key");
   }
+  const sec = validateEndpointSecurity(cfg.baseUrl, cfg.apiKey);
+  if (!sec.ok) {
+    throw new Error(sec.error);
+  }
 
   const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const controller = new AbortController();
@@ -213,13 +219,21 @@ export async function rewriteWithLLM({
   }
 
   const effProfile = cfg.profileEnabled ? cfg.userProfile : "";
+
+  // 6.1 发往云端前本地脱敏 PII，返回后本地无损还原
+  const p1 = maskPII(text);
+  const p2 = recentContext ? maskPII(recentContext, p1.mapping) : { masked: "", mapping: p1.mapping };
+  const p3 = effProfile ? maskPII(effProfile, p2.mapping) : { masked: "", mapping: p2.mapping };
+  const piiMapping = p3.mapping;
+  const piiMaskedCount = Object.keys(piiMapping).length;
+
   const userMessage = buildUserMessage({
-    text,
+    text: p1.masked,
     sceneName,
     tags,
     style: cfg.style,
-    userProfile: effProfile,
-    recentContext,
+    userProfile: p3.masked,
+    recentContext: p2.masked,
   });
 
   try {
@@ -232,7 +246,13 @@ export async function rewriteWithLLM({
       fetchImpl,
     });
     if (breaker) breaker.recordSuccess();
-    return res;
+    return {
+      content: restorePII(res.content, piiMapping),
+      meta: {
+        ...res.meta,
+        piiMaskedCount,
+      },
+    };
   } catch (err) {
     if (breaker) breaker.recordFailure();
     throw err;

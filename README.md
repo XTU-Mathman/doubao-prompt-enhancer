@@ -129,8 +129,14 @@ python -m PyInstaller --noconfirm --clean --onefile --noconsole `
 
 ```text
 doubao-prompt-enhancer/
-├── main.py             # 主控入口：热键监听、UIA/剪贴板链路、托盘与多线程协调
-├── templates.py        # 本地核心引擎：边界校验、12 细分场景路由、动态槽位抽取与多形态组装
+├── main.py             # 主控入口：热键/UIA/剪贴板 IO、托盘与多线程协调（业务逻辑已解耦至 enhancer_pipeline.py）
+├── enhancer_pipeline.py# v3.5 无 GUI 核心增强流水线（校验 -> PII 脱敏 -> L1/L2 引擎 -> PII 还原）
+├── pii_guard.py        # v3.5 本地 PII 敏感信息自动脱敏与还原（身份证/银行卡/手机号/邮箱不出本机）
+├── shared_loader.py    # v3.5 跨端单事实源加载器（兼容源码与 PyInstaller 打包态）
+├── shared/             # v3.5 跨端唯一事实源（Python 桌面端 / MCP / JS 扩展三端共享）
+│   ├── rules.json      # 12 场景关键词权重表、对象规则、代码过滤与边界配置
+│   └── prompts.json    # SYSTEM_PROMPT、3 种风格定义与厂商预设
+├── templates.py        # 本地核心引擎：读取 shared/rules.json，执行边界校验、路由与多形态组装
 ├── llm_rewriter.py     # 云端改写引擎：OpenAI 兼容接口 + 熔断器 + token 统计
 ├── config.py           # 配置加载、保存、厂商与风格预设（API Key 自动 DPAPI 加密）
 ├── secret_store.py     # v2.4 Windows DPAPI 本地密钥加密与自动迁移
@@ -329,4 +335,6 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v3.1（已完成）**：Chrome / Edge 浏览器扩展（Manifest V3），在豆包等主流网页 AI 输入框旁提供 Shadow DOM「✨ 一键优化」/「↩ 撤回」悬浮按钮、多框架 DOM 适配、双引擎降级与三标签弹窗设置/历史管理。
 * **v3.2（已完成）**：产品留存与交互体验升级——桌面端与浏览器扩展双端 **首次启动 3 步新手引导向导**（零配置现场 10 秒对比体验）、扩展端 **多轮追问上下文感知**（自动识别“那它多少钱”等指代追问并只读衔接上文）、**低打扰可预测改写预览气泡**（`Enter` 确认替换 / 换个说法 / `Esc` 保持原话）以及 `ResizeObserver` 流式输出防重排性能优化。
 * **v3.3（已完成）**：桌面端底层性能与安全升级——彻底移除 `keyboard` 低级全局键盘钩子（`WH_KEYBOARD_LL`），自研纯 `ctypes` Win32 原生 `RegisterHotKey` + `SendInput` 无钩子热键管理器（降低杀软误报并减少依赖），并以 `GetClipboardSequenceNumber()` 事件轮询与 `GetAsyncKeyState` 修饰键松开检测取代剪贴板链路固定长 `sleep`。
-* **后续规划**：探索本地 PII 敏感信息脱敏中间件、结构化画像防串味门控、输出后置校验器与桌面端 Ollama 本地离线小模型三级降级。
+* **v3.4（已完成）**：浏览器扩展真站体验与商店合规升级——8 大主流 AI 站点精准选择器与避让适配表（`site_profiles.js`）、可拖拽悬浮胶囊按站点记忆偏移（双击/一键重置）、`ResizeObserver + IntersectionObserver + 滚动容器过滤` 流式零重排优化，以及 `host_permissions` 收敛为内置厂商白名单 + `optional_host_permissions` 单域名按需动态授权。
+* **v3.5（已完成）**：隐私安全与跨端架构收口升级——双端 **本地 PII 敏感信息脱敏与无损还原中间件**（身份证/银行卡/手机号/邮箱永不发往云端与日志）、**非 HTTPS 明文远端地址强拦截与隐私模式透明审计栏**、抽取 `shared/rules.json` + `shared/prompts.json` **跨端单事实源**（`scripts/sync_shared.py --check` 纳入 CI 防漂移），以及拆分无 GUI 依赖的 `enhancer_pipeline.py` 实现主控与核心业务解耦。
+* **后续规划**：探索结构化画像防串味门控、输出后置校验器（消除轻量模型偶发代答）与扩大版 30 条 E2E 统计显著性评测。

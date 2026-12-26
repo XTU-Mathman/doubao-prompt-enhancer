@@ -11,128 +11,36 @@ import re
 from typing import Dict, List, Tuple
 
 from config import get_style_info
+from shared_loader import load_shared_rules
 
-# 防重复嵌套的特征标记（不同场景末尾统一隐蔽附带，避免重复触发）
-TEMPLATE_MARKER = "[原问:"
+_RULES = load_shared_rules()
 
-# 长度边界配置
-MIN_TEXT_LENGTH = 2
-MAX_TEXT_LENGTH = 120
-
-# 代码特征过滤规则
-CODE_KEYWORDS = (
-    "def ",
-    "import ",
-    "from ",
-    "class ",
-    "return ",
-    "function ",
-    "const ",
-    "let ",
-    "var ",
-    "public ",
-    "private ",
-    "#include",
-    "console.log",
-    "print(",
-)
+# 防重复嵌套的特征标记与边界配置（来自 shared/rules.json 单事实源）
+TEMPLATE_MARKER: str = str(_RULES["template_marker"])
+MIN_TEXT_LENGTH: int = int(_RULES["min_text_length"])
+MAX_TEXT_LENGTH: int = int(_RULES["max_text_length"])
+CODE_KEYWORDS: Tuple[str, ...] = tuple(_RULES["code_keywords"])
 CODE_PATTERNS = (
     re.compile(r"\{\s*\}|\{[^}\n]{2,}\}"),
     re.compile(r"</?[a-zA-Z][^>\n]*>"),
     re.compile(r"==|!=|=>|->|&&|\|\|"),
 )
 
-# 12 大细分场景中文名称
-SCENE_NAMES: Dict[str, str] = {
-    "health_diet": "饮食忌口",
-    "health_report": "体检指标解读",
-    "health_symptom": "症状分诊参考",
-    "social_reply": "高情商话术",
-    "practical_doc": "实用文书起草",
-    "blessing_post": "祝福与朋友圈",
-    "process_guide": "办事流程攻略",
-    "scam_check": "防骗与真伪核查",
-    "concept_explain": "大白话概念解读",
-    "shopping_compare": "导购选品避坑",
-    "howto_device": "手把手操作排障",
-    "cooking_recipe": "家常做菜速查",
-    "general": "日常贴心解答",
-}
-
-# 关键词权重表：(关键词, 权重)
+# 12 大细分场景中文名称与关键词权重表（来自 shared/rules.json）
+SCENE_NAMES: Dict[str, str] = dict(_RULES["scene_names"])
 SCENE_KEYWORDS: Dict[str, List[Tuple[str, int]]] = {
-    "health_diet": [
-        ("能不能吃", 5), ("能吃吗", 5), ("可以吃吗", 5), ("吃什么好", 4), ("吃什么", 3),
-        ("忌口", 5), ("食谱", 3), ("喝什么", 3), ("发物", 4), ("水果", 2),
-        ("海鲜", 2), ("西瓜", 2), ("降血糖", 3), ("降血压", 3), ("补钙", 2),
-    ],
-    "health_report": [
-        ("体检", 5), ("化验单", 5), ("报告", 3), ("指标", 5), ("偏高", 4), ("偏低", 4),
-        ("阳性", 4), ("阴性", 4), ("结节", 5), ("尿酸", 4), ("血脂", 4), ("胆固醇", 4),
-        ("转氨酶", 5), ("白细胞", 5), ("血糖高", 2), ("血压高", 2),
-    ],
-    "health_symptom": [
-        ("疼", 3), ("痛", 3), ("发烧", 4), ("头晕", 4), ("失眠", 4), ("咳嗽", 4),
-        ("感冒", 4), ("过敏", 4), ("拉肚子", 4), ("恶心", 3), ("挂什么科", 6),
-        ("看医生", 4), ("吃什么药", 5), ("副作用", 4), ("医院", 3), ("症状", 3),
-    ],
-    "social_reply": [
-        ("怎么回复", 6), ("怎么回", 5), ("回消息", 5), ("怎么开口", 5), ("微信怎么回", 6),
-        ("婉拒", 6), ("拒绝", 5), ("借钱", 4), ("道歉", 5), ("赔礼", 5),
-        ("安慰", 4), ("圆场", 5), ("吵架", 4), ("高情商", 5), ("怎么说", 3),
-    ],
-    "practical_doc": [
-        ("请假条", 6), ("假条", 5), ("请假", 5), ("检讨", 6), ("通知", 4), ("申请书", 6),
-        ("感谢信", 6), ("发言稿", 6), ("发言", 4), ("自我介绍", 6), ("总结", 3),
-        ("证明", 4), ("写一个", 2), ("写个", 2), ("帮我写", 2), ("起草", 5), ("致辞", 5),
-    ],
-    "blessing_post": [
-        ("祝福语", 6), ("祝福", 4), ("朋友圈", 6), ("配文", 5), ("贺词", 6),
-        ("生日快乐", 5), ("拜年", 5), ("乔迁", 5), ("晒图", 5), ("发圈", 6),
-        ("文案", 3), ("新年", 3), ("结婚", 3),
-    ],
-    "process_guide": [
-        ("怎么办理", 6), ("异地就医", 6), ("备案", 6), ("补办", 6), ("在哪里办", 6),
-        ("流程", 4), ("手续", 5), ("材料", 4), ("报销", 5), ("过户", 5),
-        ("挂失", 5), ("预约", 4), ("怎么办", 2), ("申请", 3),
-    ],
-    "scam_check": [
-        ("骗局", 6), ("是骗子", 6), ("靠谱吗", 6), ("真的吗", 5), ("可信吗", 6),
-        ("中奖", 4), ("刷单", 6), ("高收益", 5), ("保健品", 4), ("推销", 4),
-        ("链接", 3), ("防骗", 6), ("安全吗", 4),
-    ],
-    "concept_explain": [
-        ("是什么意思", 6), ("啥意思", 6), ("解释一下", 5), ("通俗讲", 6), ("什么是", 4),
-        ("政策", 4), ("原理", 5), ("为什么", 3), ("区别", 4), ("规定", 3),
-        ("新闻", 3), ("划算吗", 3), ("LPR", 5), ("降息", 4), ("医保", 3),
-    ],
-    "shopping_compare": [
-        ("哪个好", 6), ("怎么选", 6), ("值得买", 6), ("性价比", 5), ("避坑", 5),
-        ("买什么", 5), ("推荐", 4), ("对比", 4), ("牌子", 4), ("型号", 4),
-        ("预算", 4), ("多少钱", 2), ("买哪款", 6),
-    ],
-    "howto_device": [
-        ("怎么调", 5), ("怎么设置", 6), ("怎么关", 5), ("怎么开", 4), ("打不开", 6),
-        ("连不上", 6), ("没声音", 6), ("卡顿", 5), ("不排水", 6), ("不制冷", 6),
-        ("字体", 4), ("微信", 2), ("手机", 2), ("电视", 3), ("洗衣机", 4),
-        ("空调", 3), ("路由器", 5), ("坏了", 5), ("怎么用", 4),
-    ],
-    "cooking_recipe": [
-        ("怎么做", 4), ("好吃", 4), ("菜谱", 6), ("炖", 3), ("炒", 3), ("红烧", 5),
-        ("煲汤", 5), ("腌制", 5), ("几分钟", 4), ("放多少", 4), ("配料", 5),
-        ("去腥", 5), ("蒸", 3), ("煮", 2),
-    ],
+    sid: [(kw, int(w)) for kw, w in pairs]
+    for sid, pairs in _RULES["scene_keywords"].items()
 }
 
-# 对象识别：(关键词列表, 简短标签, 自然口语称呼)
+# 对象识别与动态上下文信号关键词（来自 shared/rules.json）
 AUDIENCE_RULES: List[Tuple[Tuple[str, ...], str, str]] = [
-    (("老人", "爸", "妈", "爷爷", "奶奶", "外公", "外婆", "长辈", "老年人", "退休"), "长辈/老人", "家里长辈"),
-    (("孩子", "小孩", "宝宝", "娃", "儿子", "女儿", "小朋友", "儿童"), "孩子/儿童", "家里孩子"),
-    (("孕妇", "怀孕", "哺乳", "月子"), "孕产妇", "孕期/哺乳期家人"),
-    (("领导", "老板", "上司", "经理", "主管", "老师"), "领导/师长", "领导或师长"),
-    (("亲戚", "姑", "姨", "舅", "叔", "嫂", "表哥", "表姐"), "亲戚", "亲戚"),
-    (("朋友", "闺蜜", "兄弟", "同事", "同学"), "朋友/同事", "朋友或同事"),
+    (tuple(keywords), tag, phrase)
+    for keywords, tag, phrase in _RULES["audience_rules"]
 ]
+_SIGNAL_KEYWORDS: Dict[str, Tuple[str, ...]] = {
+    key: tuple(vals) for key, vals in _RULES["signal_keywords"].items()
+}
 
 
 def _detect_signals(text: str) -> Dict[str, object]:
@@ -145,11 +53,11 @@ def _detect_signals(text: str) -> Dict[str, object]:
             audience_phrase = phrase
             break
 
-    is_urgent = any(kw in text for kw in ("急", "马上", "立刻", "今天", "现在", "紧急", "在线等"))
-    is_budget = any(kw in text for kw in ("省钱", "便宜", "实惠", "性价比", "免费", "平价", "预算"))
-    is_compare = any(kw in text for kw in ("还是", "哪个", "对比", "区别", "比起来", "选哪"))
-    is_online = any(kw in text for kw in ("手机", "微信", "支付宝", "网上", "小程序", "在家"))
-    is_gentle = any(kw in text for kw in ("委婉", "不得罪", "留面子", "好听点", "柔和", "不伤和气"))
+    is_urgent = any(kw in text for kw in _SIGNAL_KEYWORDS["urgent"])
+    is_budget = any(kw in text for kw in _SIGNAL_KEYWORDS["budget"])
+    is_compare = any(kw in text for kw in _SIGNAL_KEYWORDS["compare"])
+    is_online = any(kw in text for kw in _SIGNAL_KEYWORDS["online"])
+    is_gentle = any(kw in text for kw in _SIGNAL_KEYWORDS["gentle"])
 
     tags: List[str] = []
     if audience_tag:

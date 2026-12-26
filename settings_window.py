@@ -16,7 +16,15 @@ from tkinter import messagebox, ttk
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from autostart import is_autostart_enabled, set_autostart
-from config import MAX_PROFILE_LENGTH, PROVIDER_PRESETS, STYLE_OPTIONS, get_style_info, save_config
+from config import (
+    MAX_PROFILE_LENGTH,
+    PROVIDER_PRESETS,
+    STYLE_OPTIONS,
+    describe_privacy_mode,
+    get_style_info,
+    save_config,
+    validate_endpoint_security,
+)
 from llm_rewriter import LLMRewriter
 
 PROFILE_EXAMPLE = "所在城市：长沙\n家里老人有高血糖\n回答尽量简短大白话"
@@ -50,7 +58,7 @@ class SettingsDialog:
 
         win = tk.Toplevel(self._root)
         self._win = win
-        win.title("豆包意图增强器 · 设置中心 (v3.0)")
+        win.title("豆包意图增强器 · 设置中心 (v3.5)")
         win.minsize(520, 540)
         win.resizable(False, False)
         win.attributes("-topmost", True)
@@ -260,11 +268,13 @@ class SettingsDialog:
         ).pack(anchor="w", pady=(4, 0))
 
         # ==============================================================
-        # 底部状态栏与操作按钮
+        # 底部隐私模式审计状态栏与操作按钮
         # ==============================================================
-        self._var_status = tk.StringVar(value="提示：修改后点击「保存并生效」即可免重启热更新。")
+        priv_level, priv_msg = describe_privacy_mode(self._config)
+        priv_color = "#DC2626" if priv_level == "warn" else ("#16A34A" if priv_level in ("local", "ollama") else "#2563EB")
+        self._var_status = tk.StringVar(value=priv_msg)
         self._lbl_status = ttk.Label(
-            container, textvariable=self._var_status, foreground="#2563EB", wraplength=500
+            container, textvariable=self._var_status, foreground=priv_color, wraplength=500
         )
         self._lbl_status.pack(fill="x", pady=(0, 8))
 
@@ -417,6 +427,12 @@ class SettingsDialog:
         if new_cfg["hotkey"] == new_cfg["undo_hotkey"]:
             messagebox.showerror("快捷键冲突", "增强快捷键和还原快捷键不能相同。", parent=self._win)
             return
+
+        if new_cfg["llm_enabled"] and (new_cfg["api_key"] or new_cfg["base_url"]):
+            sec_ok, sec_err = validate_endpoint_security(new_cfg["base_url"], new_cfg["api_key"])
+            if not sec_ok:
+                messagebox.showerror("传输安全拦截", sec_err, parent=self._win)
+                return
 
         # 同步 Windows 开机自启动注册表项
         auto_ok, auto_err = set_autostart(new_cfg["auto_start"])

@@ -14,32 +14,17 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from config import get_style_info
+from config import get_style_info, is_local_endpoint, validate_endpoint_security
+from pii_guard import mask_pii, restore_pii, summarize_masked_types
+from shared_loader import load_shared_prompts
 
-# v2.2 旧版冗长提示词（保留仅用于 benchmark --ab-prompt A/B 对比）
-LEGACY_SYSTEM_PROMPT = (
-    "你是“提示词改写助手”。用户会给你一句发给 AI 聊天助手的口语化短问题，"
-    "你的任务是把它改写成一条更清晰、更完整、更容易得到好回答的提问，然后只输出改写后的提问本身。\n"
-    "规则：\n"
-    "1. 你的输出必须是一条“向 AI 发出的提问”，绝对不要自己给出问题的答案、建议或科普解释，也不要打比方解答！不要加引号、标题或“改写后：”前缀；\n"
-    "2. 严禁编造或添加用户原话里没有的任何事实、处境、情绪或细节（例如“手头紧”“最近”“其实”之类的臆测）；"
-    "只能使用用户原话已有的信息，缺少的背景用“请先按最常见情况回答”处理；\n"
-    "3. 用第一人称、自然口语，像用户自己把话说清楚了，不要写成“角色设定+条目要求”的八股模板；\n"
-    "4. 根据问题类型自行决定最合适的回答形式要求（例如：给明确结论、分步骤、给可直接复制的文案、"
-    "对比表格、风险提醒等），不同问题的要求要有明显差别，只提 1~3 条最关键的；\n"
-    "5. 如果提供了【本地识别提示】，把对象、紧迫度等信息自然融入，但不要生硬复述标签；\n"
-    "6. 如果提供了【用户固定背景】，仅当背景信息与当前问题直接相关时才自然融入提问；与当前问题无关的背景一律忽略，严禁生硬塞入；\n"
-    "7. 【偏好风格】是让你转述给下游 AI 的回答要求，而不是让你自己照做；总长度控制在原话长度的 3 倍以内且不超过 120 字；宁可简短，也不要啰嗦堆砌。"
-)
+_SHARED_PROMPTS = load_shared_prompts()
 
-# v2.5 精简版系统提示词（较旧版压缩 ~55%，同时保留对象忠实/禁代答/逐项相关性判断）
-SYSTEM_PROMPT = (
-    "你是提问改写器，不是问答助手。只输出改写后的第一人称提问，绝不输出答案、步骤、建议或解释：\n"
-    "1. 完整保留原句中的人物、症状、物体和核心疑问，严禁擅自臆测病因或编造细节；缺信息则写“请先按常见情况回答”；\n"
-    "2. 自然口语、禁用八股模板，按题型只提1~2条给目标AI的输出要求（如先给结论/分步骤/给文案）；\n"
-    "3. 风格要求仅转述给目标AI；背景中的每一项单独判断，仅当与本问题直接相关时才融入，无关项严禁带入；\n"
-    "4. 长度不超过原句3倍且不超过120字，不加引号或前缀。"
-)
+# v2.2 旧版冗长提示词（来自 shared/prompts.json，保留仅用于 benchmark --ab-prompt A/B 对比）
+LEGACY_SYSTEM_PROMPT: str = str(_SHARED_PROMPTS["legacy_system_prompt"])
+
+# 精简版系统提示词（来自 shared/prompts.json 单事实源，桌面端 / MCP / 浏览器扩展三端共享）
+SYSTEM_PROMPT: str = str(_SHARED_PROMPTS["system_prompt"])
 
 
 class CircuitBreaker:
@@ -83,7 +68,10 @@ class LLMRewriter:
 
     @property
     def configured(self) -> bool:
-        return bool(self.config.get("llm_enabled", True)) and bool(self.config.get("api_key"))
+        if not bool(self.config.get("llm_enabled", True)):
+            return False
+        base_url = str(self.config.get("base_url", "")).strip()
+        return bool(self.config.get("api_key")) or is_local_endpoint(base_url)
 
     def _build_user_message(
         self,
@@ -142,6 +130,12 @@ class LLMRewriter:
         if not self.breaker.allow():
             raise RuntimeError(f"熔断冷却中（剩余 {self.breaker.remaining()}s）")
 
+        base_url = str(self.config.get("base_url", "")).strip()
+        api_key = str(self.config.get("api_key", "")).strip()
+        sec_ok, sec_err = validate_endpoint_security(base_url, api_key)
+        if not sec_ok:
+            raise RuntimeError(sec_err)
+
         eff_style = style if style is not None else str(self.config.get("style", "plain"))
         if user_profile is not None:
             eff_profile = user_profile
@@ -152,8 +146,13 @@ class LLMRewriter:
                 else ""
             )
 
+        # 6.1 发往模型前本地自动脱敏 PII（身份证/银行卡/手机号/邮箱），返回后无损还原
+        masked_text, pii_map = mask_pii(text)
+        masked_context, pii_map = mask_pii(context, pii_map) if context else ("", pii_map)
+        masked_profile, pii_map = mask_pii(eff_profile, pii_map) if eff_profile else ("", pii_map)
+
         sys_prompt = system_prompt if system_prompt is not None else SYSTEM_PROMPT
-        url = str(self.config["base_url"]).rstrip("/") + "/chat/completions"
+        url = base_url.rstrip("/") + "/chat/completions"
         payload = {
             "model": self.config["model"],
             "messages": [
@@ -161,7 +160,12 @@ class LLMRewriter:
                 {
                     "role": "user",
                     "content": self._build_user_message(
-                        text, scene_name, tags or [], eff_style, eff_profile, context=context
+                        masked_text,
+                        scene_name,
+                        tags or [],
+                        eff_style,
+                        masked_profile,
+                        context=masked_context,
                     ),
                 },
             ],
@@ -169,13 +173,14 @@ class LLMRewriter:
             "max_tokens": int(self.config.get("max_tokens", 400)),
             "stream": False,
         }
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.config['api_key']}",
-            },
+            headers=headers,
             method="POST",
         )
 
@@ -189,6 +194,8 @@ class LLMRewriter:
             if not result:
                 raise ValueError("模型返回内容为空")
 
+            restored_result = restore_pii(result, pii_map)
+
             usage = data.get("usage") or {}
             prompt_tokens = int(usage.get("prompt_tokens") or 0)
             completion_tokens = int(usage.get("completion_tokens") or 0)
@@ -201,9 +208,11 @@ class LLMRewriter:
                 "total_tokens": total_tokens,
                 "model": str(self.config.get("model", "")),
                 "style": eff_style,
+                "pii_masked_count": len(pii_map),
+                "pii_types": summarize_masked_types(pii_map),
             }
             self.breaker.record_success()
-            return result, meta
+            return restored_result, meta
         except urllib.error.HTTPError as exc:
             self.breaker.record_failure()
             raise RuntimeError(f"HTTP {exc.code}（请检查 api_key / model / base_url）") from exc

@@ -2,7 +2,12 @@ import {
   DEFAULT_CONFIG,
   MAX_PROFILE_LENGTH,
   PROVIDER_PRESETS,
+  STORAGE_KEYS,
+  describePrivacyMode,
+  extractOriginPattern,
+  isBuiltInHostPermission,
   normalizeConfig,
+  validateEndpointSecurity,
 } from "../core/config_schema.js";
 
 let currentConfig = { ...DEFAULT_CONFIG };
@@ -71,6 +76,40 @@ function renderConfig(cfg) {
   $("input-model").value = currentConfig.model;
   $("input-timeout").value = String(currentConfig.timeoutSec);
   $("select-preset").value = matchPresetId(currentConfig.baseUrl);
+  const priv = describePrivacyMode(currentConfig);
+  setFooterStatus(priv.text);
+}
+
+async function ensureHostPermission(baseUrl) {
+  if (!baseUrl || isBuiltInHostPermission(baseUrl)) {
+    return { granted: true, origin: "" };
+  }
+  const origin = extractOriginPattern(baseUrl);
+  if (!origin) {
+    return { granted: false, origin: "", error: "Base URL 格式无效，请填写 http(s):// 开头的地址" };
+  }
+  if (!chrome.permissions || typeof chrome.permissions.contains !== "function") {
+    return { granted: true, origin };
+  }
+  try {
+    const already = await chrome.permissions.contains({ origins: [origin] });
+    if (already) return { granted: true, origin };
+    const granted = await chrome.permissions.request({ origins: [origin] });
+    if (!granted) {
+      return {
+        granted: false,
+        origin,
+        error: `未授予自定义接口域名权限 (${origin})，浏览器将拦截该接口请求`,
+      };
+    }
+    return { granted: true, origin };
+  } catch (err) {
+    return {
+      granted: false,
+      origin,
+      error: `申请域名权限失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }
 
 async function persistPatch(patch, statusMsg = "已保存并立即生效") {
@@ -354,13 +393,46 @@ function bindEvents() {
     $("btn-toggle-key").textContent = isHidden ? "隐藏" : "显示";
   });
 
-  // 保存 AI 配置
+  // 重置各站点拖拽浮标位置
+  $("btn-reset-offsets").addEventListener("click", async () => {
+    try {
+      await chrome.storage.local.remove(STORAGE_KEYS.SITE_OFFSETS);
+      setFooterStatus("已恢复所有站点的默认浮标位置");
+    } catch {
+      setFooterStatus("重置浮标位置失败");
+    }
+  });
+
+  // 保存 AI 配置（HTTPS 传输安全审计 + 自定义域名按需精准申请单域名权限）
   $("btn-save-ai").addEventListener("click", async () => {
+    const llmEnabled = $("toggle-llm").checked;
+    const baseUrl = $("input-base-url").value.trim();
+    const apiKey = $("input-api-key").value.trim();
+    if (llmEnabled && (apiKey || baseUrl)) {
+      const sec = validateEndpointSecurity(baseUrl, apiKey);
+      if (!sec.ok) {
+        const box = $("test-result");
+        box.hidden = false;
+        box.className = "status-box err";
+        box.textContent = sec.error;
+        setFooterStatus("传输安全拦截：禁止非 HTTPS 明文发 Key");
+        return;
+      }
+      const perm = await ensureHostPermission(baseUrl);
+      if (!perm.granted) {
+        const box = $("test-result");
+        box.hidden = false;
+        box.className = "status-box err";
+        box.textContent = perm.error || "请授予自定义域名访问权限";
+        setFooterStatus("未授予自定义接口域名权限");
+        return;
+      }
+    }
     await persistPatch(
       {
-        llmEnabled: $("toggle-llm").checked,
-        baseUrl: $("input-base-url").value.trim(),
-        apiKey: $("input-api-key").value.trim(),
+        llmEnabled,
+        baseUrl,
+        apiKey,
         model: $("input-model").value.trim(),
         timeoutSec: Number($("input-timeout").value) || 5.0,
       },
@@ -373,13 +445,29 @@ function bindEvents() {
     const box = $("test-result");
     box.hidden = false;
     box.className = "status-box";
+
+    const baseUrl = $("input-base-url").value.trim();
+    const apiKey = $("input-api-key").value.trim();
+    const sec = validateEndpointSecurity(baseUrl, apiKey);
+    if (!sec.ok) {
+      box.className = "status-box err";
+      box.textContent = sec.error;
+      return;
+    }
+    const perm = await ensureHostPermission(baseUrl);
+    if (!perm.granted) {
+      box.className = "status-box err";
+      box.textContent = perm.error || "请授予自定义域名访问权限";
+      return;
+    }
+
     box.textContent = "正在连接测试模型，请稍候...";
 
     const testCfg = {
       ...currentConfig,
       llmEnabled: true,
-      baseUrl: $("input-base-url").value.trim(),
-      apiKey: $("input-api-key").value.trim(),
+      baseUrl,
+      apiKey,
       model: $("input-model").value.trim(),
       timeoutSec: Number($("input-timeout").value) || 5.0,
     };

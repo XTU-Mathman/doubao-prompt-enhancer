@@ -1,9 +1,9 @@
 /**
- * Content Script（v3.2）：
- * - 在豆包等网页 AI 输入框旁挂载 Shadow DOM 悬浮胶囊（✨ 一键优化 / ↩ 撤回）
+ * Content Script（v3.4）：
+ * - Shadow DOM 悬浮胶囊（拖拽把手 + ✨ 一键优化 + ↩ 撤回）与可预测对比预览气泡
+ * - 5.1 极致流式输出性能优化：ResizeObserver + IntersectionObserver + 坐标缓存 + 滚动容器过滤 + 后台标签页暂停
+ * - 5.2 主流站点精准避让适配表 + 可拖拽悬浮胶囊并按站点持久化记住自定义偏移（双击重置）
  * - 支持多轮追问上下文感知（自动抓取最近只读上文供改写器补全指代）
- * - 支持低打扰“可预测”改写预览气泡（确认替换 / 换个说法 / 保持原话，支持 Enter / Esc）
- * - 使用 ResizeObserver + 低频探测替代高频全文档重排，避免流式输出卡顿
  */
 (function initDoubaoContentScript() {
   "use strict";
@@ -12,10 +12,16 @@
   window.__dpeContentLoaded = true;
 
   const adapter = globalThis.DoubaoDomAdapter;
+  const profilesApi = globalThis.DoubaoSiteProfiles;
   if (!adapter) return;
 
   const STORAGE_CONFIG_KEY = "dpe_config_v1";
+  const STORAGE_OFFSETS_KEY = "dpe_site_offsets_v1";
   const HOST_ID = "dpe-shadow-host";
+  const CURRENT_HOST = String(window.location.hostname || "").toLowerCase();
+  const SITE_PROFILE = profilesApi
+    ? profilesApi.getSiteProfile(CURRENT_HOST)
+    : { id: "generic", defaultOffset: { dx: 0, dy: -8 } };
 
   const state = {
     config: {
@@ -27,11 +33,15 @@
       previewBeforeApply: true,
       style: "plain",
     },
+    customOffset: null, // { dx, dy } 覆盖站点默认偏移
     activeInput: null,
     observedInput: null,
+    inputInViewport: true,
+    lastBarPos: { top: null, left: null },
+    isDragging: false,
     isEnhancing: false,
-    lastUndo: null, // { el, originalText, enhancedText, timestamp }
-    pendingPreview: null, // { el, originalText, resp }
+    lastUndo: null,
+    pendingPreview: null,
     toastTimer: null,
     repositionRaf: 0,
     mutationTimer: null,
@@ -40,6 +50,7 @@
   let hostEl = null;
   let shadowRoot = null;
   let barEl = null;
+  let dragHandleEl = null;
   let enhanceBtn = null;
   let undoBtn = null;
   let previewEl = null;
@@ -51,16 +62,50 @@
   let previewCancelBtn = null;
   let toastEl = null;
   let inputResizeObserver = null;
+  let inputIntersectionObserver = null;
 
   function isDoubaoSite() {
-    const host = String(window.location.hostname || "").toLowerCase();
-    return host === "doubao.com" || host === "www.doubao.com" || host.endsWith(".doubao.com");
+    return (
+      CURRENT_HOST === "doubao.com" ||
+      CURRENT_HOST === "www.doubao.com" ||
+      CURRENT_HOST.endsWith(".doubao.com")
+    );
   }
 
   function isSiteAllowed() {
     if (!state.config.enabled) return false;
     if (state.config.onlyDoubao && !isDoubaoSite()) return false;
     return true;
+  }
+
+  function getActiveOffset() {
+    if (
+      state.customOffset &&
+      Number.isFinite(state.customOffset.dx) &&
+      Number.isFinite(state.customOffset.dy)
+    ) {
+      return state.customOffset;
+    }
+    return SITE_PROFILE.defaultOffset || { dx: 0, dy: -8 };
+  }
+
+  async function saveCustomOffset(offset) {
+    state.customOffset = offset;
+    try {
+      const stored = await chrome.storage.local.get(STORAGE_OFFSETS_KEY);
+      const map =
+        stored && typeof stored[STORAGE_OFFSETS_KEY] === "object" && stored[STORAGE_OFFSETS_KEY]
+          ? { ...stored[STORAGE_OFFSETS_KEY] }
+          : {};
+      if (offset) {
+        map[CURRENT_HOST] = offset;
+      } else {
+        delete map[CURRENT_HOST];
+      }
+      await chrome.storage.local.set({ [STORAGE_OFFSETS_KEY]: map });
+    } catch {
+      // ignore storage failure
+    }
   }
 
   function ensureShadowUI() {
@@ -88,13 +133,37 @@
         position: fixed;
         display: none;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         pointer-events: auto;
         z-index: 2147483641;
-        transition: opacity 0.16s ease, transform 0.16s ease;
+        transition: opacity 0.16s ease;
       }
       .dpe-bar.visible {
         display: inline-flex;
+      }
+      .dpe-bar.dragging {
+        opacity: 0.92;
+      }
+      .dpe-drag {
+        appearance: none;
+        border: 1px solid rgba(15, 23, 42, 0.14);
+        background: rgba(255, 255, 255, 0.94);
+        color: #64748b;
+        font-size: 11px;
+        line-height: 1;
+        padding: 6px 5px;
+        border-radius: 999px;
+        cursor: grab;
+        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+        user-select: none;
+        touch-action: none;
+      }
+      .dpe-drag:hover {
+        color: #1d4ed8;
+        background: #ffffff;
+      }
+      .dpe-drag:active {
+        cursor: grabbing;
       }
       .dpe-btn {
         appearance: none;
@@ -111,7 +180,7 @@
         align-items: center;
         gap: 5px;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
-        transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+        transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
         user-select: none;
         white-space: nowrap;
       }
@@ -292,6 +361,13 @@
     barEl = document.createElement("div");
     barEl.className = "dpe-bar";
 
+    dragHandleEl = document.createElement("button");
+    dragHandleEl.type = "button";
+    dragHandleEl.className = "dpe-drag";
+    dragHandleEl.title = "拖动调整浮标位置，双击恢复站点默认位置";
+    dragHandleEl.textContent = "⋮⋮";
+    bindDragBehavior(dragHandleEl);
+
     enhanceBtn = document.createElement("button");
     enhanceBtn.type = "button";
     enhanceBtn.className = "dpe-btn";
@@ -317,6 +393,7 @@
       triggerUndo();
     });
 
+    barEl.appendChild(dragHandleEl);
     barEl.appendChild(enhanceBtn);
     barEl.appendChild(undoBtn);
 
@@ -398,6 +475,81 @@
     document.documentElement.appendChild(hostEl);
   }
 
+  function bindDragBehavior(handle) {
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+    let moved = false;
+
+    handle.addEventListener("mousedown", (e) => e.preventDefault());
+    handle.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveCustomOffset(null);
+      state.lastBarPos = { top: null, left: null };
+      scheduleReposition();
+      showToast("已恢复当前站点默认浮标位置", "success", 1800);
+    });
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !barEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = barEl.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      moved = false;
+      state.isDragging = true;
+      barEl.classList.add("dragging");
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!state.isDragging || !barEl) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+
+      const barRect = barEl.getBoundingClientRect();
+      const nextLeft = Math.max(8, Math.min(window.innerWidth - barRect.width - 8, Math.round(origLeft + dx)));
+      const nextTop = Math.max(8, Math.min(window.innerHeight - barRect.height - 8, Math.round(origTop + dy)));
+      barEl.style.left = `${nextLeft}px`;
+      barEl.style.top = `${nextTop}px`;
+      state.lastBarPos = { top: nextTop, left: nextLeft };
+    });
+
+    const finishDrag = (e) => {
+      if (!state.isDragging || !barEl) return;
+      state.isDragging = false;
+      barEl.classList.remove("dragging");
+      try {
+        handle.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      if (moved && state.activeInput && document.contains(state.activeInput)) {
+        const inputRect = state.activeInput.getBoundingClientRect();
+        const barRect = barEl.getBoundingClientRect();
+        const relDx = Math.round(barRect.right - inputRect.right);
+        const relDy = Math.round(barRect.bottom - inputRect.top);
+        saveCustomOffset({ dx: relDx, dy: relDy });
+        showToast("已记住当前站点浮标位置（双击 ⋮⋮ 可重置）", "success", 2000);
+      }
+    };
+
+    handle.addEventListener("pointerup", finishDrag);
+    handle.addEventListener("pointercancel", finishDrag);
+  }
+
   function showToast(message, level = "success", durationMs = 2400) {
     ensureShadowUI();
     toastEl.className = `dpe-toast visible ${level}`;
@@ -438,7 +590,7 @@
     if (!previewEl || !state.pendingPreview || !anchorRect) return;
     const cardW = Math.min(390, window.innerWidth - 24);
     const cardH = previewEl.offsetHeight || 190;
-    let top = anchorRect.top - cardH - 44;
+    let top = anchorRect.top - cardH - 46;
     if (top < 12) {
       top = Math.min(window.innerHeight - cardH - 12, anchorRect.bottom + 10);
     }
@@ -467,6 +619,12 @@
       ctxBadge.className = "dpe-badge dpe-badge-ctx";
       ctxBadge.textContent = "🔗 已衔接上文";
       previewMetaEl.appendChild(ctxBadge);
+    }
+    if (resp.piiMaskedCount > 0) {
+      const piiBadge = document.createElement("span");
+      piiBadge.className = "dpe-badge dpe-badge-ctx";
+      piiBadge.textContent = `🛡️ 已脱敏 ${resp.piiMaskedCount} 项`;
+      previewMetaEl.appendChild(piiBadge);
     }
 
     previewOrigEl.textContent = `原话：${originalText}`;
@@ -500,8 +658,9 @@
     const engineTag = resp.source === "llm" ? "AI 改写" : "本地规则";
     const sceneTag = resp.sceneName ? ` · ${resp.sceneName}` : "";
     const ctxTag = resp.usedContext ? " · 含上文" : "";
+    const piiTag = resp.piiMaskedCount > 0 ? ` · 🛡️已脱敏${resp.piiMaskedCount}项` : "";
     const fallbackNote = resp.fallbackReason ? "（AI 暂不可用，已自动本地兜底）" : "";
-    showToast(`✨ ${engineTag}${sceneTag}${ctxTag}（${resp.latencyMs}ms）${fallbackNote}`, "success", 2800);
+    showToast(`✨ ${engineTag}${sceneTag}${ctxTag}${piiTag}（${resp.latencyMs}ms）${fallbackNote}`, "success", 2800);
     return true;
   }
 
@@ -521,21 +680,40 @@
     undoBtn.classList.toggle("visible", canUndo);
   }
 
-  function observeActiveInputResize(el) {
-    if (typeof ResizeObserver !== "function") return;
+  function observeActiveInput(el) {
     if (state.observedInput === el) return;
     if (inputResizeObserver) {
       inputResizeObserver.disconnect();
+      inputResizeObserver = null;
+    }
+    if (inputIntersectionObserver) {
+      inputIntersectionObserver.disconnect();
+      inputIntersectionObserver = null;
     }
     state.observedInput = el;
-    if (el) {
+    state.inputInViewport = true;
+
+    if (!el) return;
+    if (typeof ResizeObserver === "function") {
       inputResizeObserver = new ResizeObserver(() => scheduleReposition());
       inputResizeObserver.observe(el);
+    }
+    if (typeof IntersectionObserver === "function") {
+      inputIntersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          state.inputInViewport = entry.isIntersecting;
+          scheduleReposition();
+        },
+        { threshold: 0.05 }
+      );
+      inputIntersectionObserver.observe(el);
     }
   }
 
   function positionFloatingBar() {
-    if (!barEl) return;
+    if (!barEl || state.isDragging || document.hidden) return;
     if (!isSiteAllowed() || !state.config.showFloatingButton) {
       barEl.classList.remove("visible");
       closePreview();
@@ -547,14 +725,14 @@
       !document.contains(state.activeInput) ||
       !adapter.isElementVisible(state.activeInput, window)
     ) {
-      state.activeInput = adapter.findPrimaryChatInput(document, window);
+      state.activeInput = adapter.findPrimaryChatInput(document, window, SITE_PROFILE);
     }
 
-    observeActiveInputResize(state.activeInput);
+    observeActiveInput(state.activeInput);
 
-    if (!state.activeInput) {
+    if (!state.activeInput || !state.inputInViewport) {
       barEl.classList.remove("visible");
-      closePreview();
+      if (!state.activeInput) closePreview();
       return;
     }
 
@@ -568,18 +746,24 @@
     barEl.classList.add("visible");
 
     const barRect = barEl.getBoundingClientRect();
-    const barW = barRect.width || 110;
+    const barW = barRect.width || 132;
     const barH = barRect.height || 30;
+    const offset = getActiveOffset();
 
-    let top = rect.top - barH - 8;
+    let top = rect.top - barH + offset.dy;
     if (top < 8) {
       top = Math.min(window.innerHeight - barH - 8, rect.bottom + 8);
     }
-    let left = rect.right - barW;
+    let left = rect.right - barW + offset.dx;
     left = Math.max(8, Math.min(window.innerWidth - barW - 8, left));
 
-    barEl.style.top = `${Math.round(top)}px`;
-    barEl.style.left = `${Math.round(left)}px`;
+    const roundedTop = Math.round(top);
+    const roundedLeft = Math.round(left);
+    if (state.lastBarPos.top !== roundedTop || state.lastBarPos.left !== roundedLeft) {
+      barEl.style.top = `${roundedTop}px`;
+      barEl.style.left = `${roundedLeft}px`;
+      state.lastBarPos = { top: roundedTop, left: roundedLeft };
+    }
 
     if (state.pendingPreview) {
       positionPreviewCard(rect);
@@ -587,7 +771,7 @@
   }
 
   function scheduleReposition() {
-    if (state.repositionRaf) return;
+    if (state.repositionRaf || document.hidden || state.isDragging) return;
     state.repositionRaf = requestAnimationFrame(() => {
       state.repositionRaf = 0;
       positionFloatingBar();
@@ -619,7 +803,7 @@
     const target =
       state.activeInput && document.contains(state.activeInput) && adapter.isElementVisible(state.activeInput, window)
         ? state.activeInput
-        : adapter.findPrimaryChatInput(document, window);
+        : adapter.findPrimaryChatInput(document, window, SITE_PROFILE);
 
     if (!target) {
       showToast("未找到当前聊天输入框，请先点击输入框再试", "warn");
@@ -635,7 +819,7 @@
 
     const recentContext =
       state.config.contextAwareEnabled && typeof adapter.extractRecentContext === "function"
-        ? adapter.extractRecentContext(document, target, 140)
+        ? adapter.extractRecentContext(document, target, 140, SITE_PROFILE)
         : "";
 
     setButtonLoading(true);
@@ -644,7 +828,7 @@
         type: "ENHANCE_TEXT",
         payload: {
           text: originalText,
-          site: window.location.hostname,
+          site: CURRENT_HOST,
           recentContext,
         },
       });
@@ -702,7 +886,6 @@
   }
 
   function handleKeydown(event) {
-    // 预览卡片打开时：Enter 确认替换，Esc 关闭保持原话
     if (state.pendingPreview) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -739,11 +922,16 @@
     }
   }
 
-  async function loadInitialConfig() {
+  async function loadInitialState() {
     try {
       const resp = await sendRuntimeMessage({ type: "GET_SETTINGS" });
       if (resp && resp.ok && resp.config) {
         state.config = { ...state.config, ...resp.config };
+      }
+      const offData = await chrome.storage.local.get(STORAGE_OFFSETS_KEY);
+      const map = offData && offData[STORAGE_OFFSETS_KEY];
+      if (map && map[CURRENT_HOST]) {
+        state.customOffset = map[CURRENT_HOST];
       }
     } catch {
       // ignore initial load error
@@ -765,7 +953,6 @@
       true
     );
 
-    // 点击预览卡片外部自动收起（不破坏输入框内容）
     document.addEventListener(
       "mousedown",
       (event) => {
@@ -778,15 +965,35 @@
     );
 
     document.addEventListener("keydown", handleKeydown, true);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) scheduleReposition();
+    });
     window.addEventListener("resize", scheduleReposition, { passive: true });
-    window.addEventListener("scroll", scheduleReposition, { passive: true, capture: true });
 
-    // 仅在尚未找到有效输入框或 SPA 切页导致旧输入框卸载时低频重探测，避免流式输出引发高频重排
+    // 仅当滚动容器是文档根或包含当前输入框时才重定位，忽略聊天记录列表内部滚动
+    window.addEventListener(
+      "scroll",
+      (event) => {
+        if (!state.activeInput) return;
+        const t = event.target;
+        if (t === document || t === document.documentElement || t === document.body) {
+          scheduleReposition();
+          return;
+        }
+        if (t && typeof t.contains === "function" && t.contains(state.activeInput)) {
+          scheduleReposition();
+        }
+      },
+      { passive: true, capture: true }
+    );
+
+    // 仅在尚未找到有效输入框或 SPA 切页导致旧输入框卸载时低频重探测，彻底避免流式吐字重排
     const observer = new MutationObserver(() => {
       if (
-        state.activeInput &&
-        document.contains(state.activeInput) &&
-        adapter.isElementVisible(state.activeInput, window)
+        document.hidden ||
+        (state.activeInput &&
+          document.contains(state.activeInput) &&
+          adapter.isElementVisible(state.activeInput, window))
       ) {
         return;
       }
@@ -794,7 +1001,7 @@
       state.mutationTimer = setTimeout(() => {
         state.mutationTimer = null;
         scheduleReposition();
-      }, 280);
+      }, 300);
     });
     observer.observe(document.documentElement, {
       childList: true,
@@ -803,8 +1010,15 @@
 
     if (chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName === "local" && changes[STORAGE_CONFIG_KEY]) {
+        if (areaName !== "local") return;
+        if (changes[STORAGE_CONFIG_KEY]) {
           state.config = { ...state.config, ...(changes[STORAGE_CONFIG_KEY].newValue || {}) };
+          scheduleReposition();
+        }
+        if (changes[STORAGE_OFFSETS_KEY]) {
+          const map = changes[STORAGE_OFFSETS_KEY].newValue || {};
+          state.customOffset = map[CURRENT_HOST] || null;
+          state.lastBarPos = { top: null, left: null };
           scheduleReposition();
         }
       });
@@ -812,5 +1026,5 @@
   }
 
   bindObservers();
-  loadInitialConfig();
+  loadInitialState();
 })();

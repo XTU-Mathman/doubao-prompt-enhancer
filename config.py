@@ -13,46 +13,98 @@ import logging
 import os
 import sys
 from typing import Any, Dict, List, Tuple
+from urllib.parse import urlparse
 
 from secret_store import is_encrypted, protect_secret, unprotect_secret
+from shared_loader import load_shared_prompts
 
 _logger = logging.getLogger("doubao_enhancer")
 
 CONFIG_FILENAME = "config.json"
 
-# 常见 OpenAI 兼容厂商预设：(显示名称, base_url, 推荐非思考小模型)
+_SHARED_PROMPTS = load_shared_prompts()
+
+# 常见 OpenAI 兼容厂商预设（来自 shared/prompts.json 单事实源）：(显示名称, base_url, 推荐非思考小模型)
 PROVIDER_PRESETS: List[Tuple[str, str, str]] = [
-    ("阿里云百炼（通义千问）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-flash"),
-    ("火山方舟（豆包 Lite）", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-lite-32k-250115"),
-    ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-    ("智谱 AI（GLM Flash）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
-    ("自定义（OpenAI 兼容）", "", ""),
+    (item["name"], item["base_url"], item["model"])
+    for item in _SHARED_PROMPTS["provider_presets"]
 ]
 
-# 改写风格预设（全局单一事实源）：(style_id, 显示名称, 改写时向目标AI提出的要求, 本地规则补充句)
+# 改写风格预设（来自 shared/prompts.json 单事实源）：(style_id, 显示名称, 改写时向目标AI提出的要求, 本地规则补充句)
 STYLE_OPTIONS: List[Tuple[str, str, str, str]] = [
-    (
-        "plain",
-        "长辈大白话",
-        "要求对方大白话、少术语、先给结论",
-        "请全程用大白话、先给结论。",
-    ),
-    (
-        "concise",
-        "精简高效",
-        "要求对方简短精炼、直给要点",
-        "请尽量简短精炼、直给要点。",
-    ),
-    (
-        "detailed",
-        "详细步骤",
-        "要求对方给详细步骤、条件和避坑点",
-        "请给出详细分步说明和避坑提醒。",
-    ),
+    (item["id"], item["label"], item["llm_desc"], item["local_hint"])
+    for item in _SHARED_PROMPTS["style_options"]
 ]
 
 VALID_STYLE_IDS = {opt[0] for opt in STYLE_OPTIONS}
 MAX_PROFILE_LENGTH = 300
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    """判断接口地址是否为本机回环（例如本地 Ollama）。"""
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in ("http", "https") and host in ("localhost", "127.0.0.1", "::1")
+    except Exception:
+        return False
+
+
+def validate_endpoint_security(base_url: str, api_key: str = "") -> Tuple[bool, str]:
+    """
+    6.2 传输安全审计：
+    - 允许任意 https:// 接口
+    - 允许本机 http://localhost / 127.0.0.1 / [::1]（如本地 Ollama）
+    - 禁止向非本机明文 http:// 远端地址发送 API Key，防止中间人/抓包泄露密钥
+    """
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False, "Base URL 不能为空"
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False, "Base URL 格式无效"
+
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return False, "Base URL 必须为有效的 http(s):// 地址"
+
+    if scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
+        if str(api_key or "").strip():
+            return (
+                False,
+                f"安全拦截：禁止通过非 HTTPS 明文地址（{host}）发送 API Key，请改用 https:// 或本机 localhost",
+            )
+        return False, f"安全拦截：远端接口 {host} 必须使用 HTTPS 加密传输"
+
+    return True, ""
+
+
+def describe_privacy_mode(cfg: Dict[str, Any]) -> Tuple[str, str]:
+    """
+    返回当前配置的隐私与数据去向审计摘要：(level, message)。
+    level 取值：'local' | 'ollama' | 'cloud' | 'warn'
+    """
+    llm_enabled = bool(cfg.get("llm_enabled", True))
+    api_key = str(cfg.get("api_key", "")).strip()
+    base_url = str(cfg.get("base_url", "")).strip()
+
+    if not llm_enabled or (not api_key and not is_local_endpoint(base_url)):
+        return "local", "🔒 当前模式：纯本地离线规则 · 零数据外发"
+
+    ok, err = validate_endpoint_security(base_url, api_key)
+    if not ok:
+        return "warn", f"⚠️ {err}"
+
+    if is_local_endpoint(base_url):
+        return "ollama", "🏠 当前模式：本机 Ollama（localhost）· 数据不出本机"
+
+    host = urlparse(base_url).hostname or base_url
+    return "cloud", f"🛡️ 当前模式：PII 本地脱敏后经 HTTPS 发往 {host}"
 
 
 def get_style_info(style_id: str) -> Tuple[str, str, str, str]:

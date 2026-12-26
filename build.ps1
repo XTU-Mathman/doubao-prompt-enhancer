@@ -19,6 +19,7 @@ python -m PyInstaller `
     --noconsole `
     --icon "assets\app.ico" `
     --name "DoubaoPromptEnhancer" `
+    --add-data "shared;shared" `
     --hidden-import "pystray._win32" `
     --hidden-import "PIL._tkinter_finder" `
     main.py
