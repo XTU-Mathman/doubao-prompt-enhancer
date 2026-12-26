@@ -45,7 +45,8 @@ flowchart TD
 | **多形态本地意图路由** | 不依赖外部大模型 API，通过关键词加权匹配区分 **12 类高频生活场景**（饮食忌口、体检指标、症状分诊、高情商话术、实用文书、祝福/朋友圈、政务办事、防骗核查、概念解读、选品导购、设备操作排障、家常菜谱），每类场景采用**完全不同的提问骨架与输出格式**（如红绿灯清单、三级分诊、填空成品、按键导航），告别生硬的单一模板。 |
 | **动态上下文槽位融合** | 本地自动抽取句中隐含的**对象（老人/孩子/孕妇/领导/亲戚）**与**隐含诉求（紧急/性价比/委婉/线上办理/多选项对比）**，自然融入提问主语与约束条件。 |
 | **工程级边界与防误触** | 长度拦截（`<2` 字或 `>120` 字自动跳过）、编程特征过滤（识别 `def`、`import`、`{}`、`</>`、运算符等避免误伤代码）、防套娃标记检测、互斥锁防连续误按重入。 |
-| **剪贴板全格式快照保护与防粘滞（v2.3）** | 基于 Win32 原生剪贴板 API 备份白名单安全 `HGLOBAL` 格式（纯文本、截图 `CF_DIB/CF_DIBV5/PNG`、文件列表 `CF_HDROP`、`HTML/RTF` 富文本），规避 `pyperclip` 丢失非文本内容的痛点；主动释放修饰键防粘滞，在 `finally` 块延迟 0.3s 无损恢复。 |
+| **剪贴板全格式快照保护与序列号事件等待（v2.3 / v3.3）** | 基于 Win32 原生剪贴板 API 备份白名单安全 `HGLOBAL` 格式（纯文本、截图 `CF_DIB/CF_DIBV5/PNG`、文件列表 `CF_HDROP`、`HTML/RTF` 富文本），并在复制阶段基于 `GetClipboardSequenceNumber()` 事件轮询取代固定长 `sleep`，端到端回退链路更稳更快，在 `finally` 中无损恢复。 |
+| **Win32 原生无钩子热键与 SendInput（v3.3）** | 彻底移除 `keyboard` 低级全局键盘钩子（`WH_KEYBOARD_LL`），改用独立消息泵线程调用 Win32 原生 `RegisterHotKey`（含 `MOD_NOREPEAT` 硬件级防抖）+ `GetAsyncKeyState` 等待修饰键自然松开 + `SendInput` 原子发送组合键，大幅降低杀软误报风险且更轻快。 |
 | **Windows 原生 UIA 直读直写（v2.3）** | 零第三方依赖，纯 `ctypes` 调用 `IUIAutomation` COM 接口直读/直写焦点编辑框（含写后读回校验），支持时全程不碰剪贴板；遇自绘/不兼容控件自动无缝回落到全格式剪贴板快照链路。 |
 | **切窗 HWND 防误贴保护（v2.3）** | 触发热键瞬间记录前台 `HWND`，AI 改写返回后二次校验窗口句柄；若用户等待期间已切窗则中止自动粘贴，改为将结果暂存剪贴板并弹 Toast 提醒。 |
 | **无焦点 UI 与多线程安全** | 主线程运行隐藏 `tkinter` 事件循环，通过线程安全 `Queue` 接收后台工作线程与 `pystray` 托盘线程指令；调用 Windows 原生 `WS_EX_NOACTIVATE` 窗口样式，确保右上角 Toast 提示**绝不抢占豆包输入框焦点**，用户可直接敲回车发送。 |
@@ -138,7 +139,8 @@ doubao-prompt-enhancer/
 ├── history_store.py    # v2.4 线程安全改写历史记录本地存储（最近 50 条）
 ├── history_window.py   # v2.4 改写历史可视化面板（搜索 / 双栏对照 / 一键复制）
 ├── autostart.py        # v2.2 Windows 开机自启动管理（当前用户注册表 Run 项）
-├── clipboard_guard.py  # v2.3 全格式无损剪贴板快照保护（Win32 ctypes 白名单格式）
+├── clipboard_guard.py  # v2.3/v3.3 全格式无损剪贴板快照 + GetClipboardSequenceNumber 事件等待
+├── hotkey_manager.py   # v3.3 Win32 原生 RegisterHotKey 无钩子全局热键 + SendInput 组合键发送
 ├── uia_bridge.py       # v2.3 Windows 原生 UIA 直读直写（含写后读回校验）
 ├── settings_window.py  # 可视化设置中心（双标签页：AI/快捷键/UIA + 背景记忆/风格/自启）
 ├── onboarding_window.py# v3.2 首次启动 3 步新手引导向导（选风格 -> 选免费本地/AI -> 10 秒试改写）
@@ -326,4 +328,5 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v3.0（已完成）**：标准 MCP Server 能力层（JSON-RPC 2.0 over stdio，暴露 5 Tools / 3 Resources / 2 Prompts，支持 Cursor / Claude Desktop 等任意 MCP 客户端直接接入）。
 * **v3.1（已完成）**：Chrome / Edge 浏览器扩展（Manifest V3），在豆包等主流网页 AI 输入框旁提供 Shadow DOM「✨ 一键优化」/「↩ 撤回」悬浮按钮、多框架 DOM 适配、双引擎降级与三标签弹窗设置/历史管理。
 * **v3.2（已完成）**：产品留存与交互体验升级——桌面端与浏览器扩展双端 **首次启动 3 步新手引导向导**（零配置现场 10 秒对比体验）、扩展端 **多轮追问上下文感知**（自动识别“那它多少钱”等指代追问并只读衔接上文）、**低打扰可预测改写预览气泡**（`Enter` 确认替换 / 换个说法 / `Esc` 保持原话）以及 `ResizeObserver` 流式输出防重排性能优化。
+* **v3.3（已完成）**：桌面端底层性能与安全升级——彻底移除 `keyboard` 低级全局键盘钩子（`WH_KEYBOARD_LL`），自研纯 `ctypes` Win32 原生 `RegisterHotKey` + `SendInput` 无钩子热键管理器（降低杀软误报并减少依赖），并以 `GetClipboardSequenceNumber()` 事件轮询与 `GetAsyncKeyState` 修饰键松开检测取代剪贴板链路固定长 `sleep`。
 * **后续规划**：探索本地 PII 敏感信息脱敏中间件、结构化画像防串味门控、输出后置校验器与桌面端 Ollama 本地离线小模型三级降级。

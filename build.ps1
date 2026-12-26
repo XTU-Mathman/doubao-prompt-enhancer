@@ -21,7 +21,6 @@ python -m PyInstaller `
     --name "DoubaoPromptEnhancer" `
     --hidden-import "pystray._win32" `
     --hidden-import "PIL._tkinter_finder" `
-    --hidden-import "keyboard._winkeyboard" `
     main.py
 
 Write-Host "[4/4] 打包完成！输出文件位于：dist\DoubaoPromptEnhancer.exe" -ForegroundColor Green

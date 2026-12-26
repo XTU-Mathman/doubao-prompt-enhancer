@@ -422,5 +422,140 @@ class TestV25PromptAndEval(unittest.TestCase):
         self.assertEqual(sum(1 for c in prof["cases"] if not c["relevant"]), 3)
 
 
+class TestV33HotkeyAndClipboardEvents(unittest.TestCase):
+    def test_clipboard_sequence_event_wait(self):
+        import clipboard_guard as cg
+
+        seq_calls = iter([100, 100, 101])
+        with mock.patch.object(cg, "_user32", object()), mock.patch.object(
+            cg, "get_clipboard_sequence_number", side_effect=lambda: next(seq_calls)
+        ):
+            changed = cg.wait_for_clipboard_change(100, timeout_sec=0.2, poll_interval=0.002)
+        self.assertTrue(changed)
+
+        with mock.patch.object(cg, "_user32", object()), mock.patch.object(
+            cg, "get_clipboard_sequence_number", return_value=200
+        ):
+            timed_out = cg.wait_for_clipboard_change(200, timeout_sec=0.02, poll_interval=0.005)
+        self.assertFalse(timed_out)
+
+    def test_hotkey_parser_and_input_struct_size(self):
+        import ctypes
+        import hotkey_manager as hm
+
+        expected_size = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+        self.assertEqual(ctypes.sizeof(hm.INPUT), expected_size)
+
+        mods, vk = hm.parse_hotkey("alt+q")
+        self.assertEqual(mods, hm.MOD_ALT | hm.MOD_NOREPEAT)
+        self.assertEqual(vk, ord("Q"))
+
+        mods2, vk2 = hm.parse_hotkey("ctrl+shift+f8")
+        self.assertEqual(mods2, hm.MOD_CONTROL | hm.MOD_SHIFT | hm.MOD_NOREPEAT)
+        self.assertEqual(vk2, 0x77)
+
+        mods_f, vk_f = hm.parse_hotkey("f9")
+        self.assertEqual(mods_f, hm.MOD_NOREPEAT)
+        self.assertEqual(vk_f, 0x78)
+
+        for bad in ("", "q", "alt+", "ctrl+alt", "alt+unknownkey", "alt+a+b"):
+            with self.assertRaises(ValueError):
+                hm.parse_hotkey(bad)
+
+    def test_send_ctrl_combo_and_wait_modifiers_mocked(self):
+        import hotkey_manager as hm
+
+        sent_payloads = []
+
+        class FakeUser32:
+            def __init__(self):
+                self.key_reads = 0
+
+            def GetAsyncKeyState(self, vk):
+                self.key_reads += 1
+                # 第 1 次按下，第 2 次松开，立即返回无需盲等
+                return -32768 if self.key_reads == 1 else 0
+
+            def SendInput(self, count, arr, size):
+                sent_payloads.append((count, [arr[i].union.ki.wVk for i in range(count)], size))
+                return count
+
+        fake = FakeUser32()
+        with mock.patch.object(hm, "_user32", fake):
+            released = hm.wait_modifiers_released("alt+q", timeout_sec=0.1, poll_interval=0.002)
+            self.assertTrue(released)
+            self.assertEqual(fake.key_reads, 2)
+
+            ok = hm.send_ctrl_combo("c")
+            self.assertTrue(ok)
+            self.assertEqual(len(sent_payloads), 1)
+            self.assertEqual(sent_payloads[0][0], 4)
+            self.assertEqual(sent_payloads[0][1], [hm.VK_CONTROL, ord("C"), ord("C"), hm.VK_CONTROL])
+
+            with self.assertRaises(ValueError):
+                hm.send_ctrl_combo("ctrl")
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 RegisterHotKey test requires Windows")
+    def test_win32_hotkey_manager_lifecycle_and_duplicate_guard(self):
+        import ctypes
+        import threading
+        import hotkey_manager as hm
+
+        registered = {}
+        fail_next_vk = {"vk": None}
+
+        def fake_register(hwnd, hid, mods, vk):
+            if fail_next_vk["vk"] == vk:
+                ctypes.set_last_error(1409)
+                return 0
+            registered[hid] = (mods, vk)
+            return 1
+
+        def fake_unregister(hwnd, hid):
+            registered.pop(hid, None)
+            return 1
+
+        triggered = threading.Event()
+        mgr = hm.Win32HotkeyManager()
+        with mock.patch.object(hm._user32, "RegisterHotKey", side_effect=fake_register), mock.patch.object(
+            hm._user32, "UnregisterHotKey", side_effect=fake_unregister
+        ):
+            try:
+                ok_dup, err_dup = mgr.register(
+                    [("ctrl+alt+shift+f11", lambda: None), ("ctrl+alt+shift+f11", lambda: None)]
+                )
+                self.assertFalse(ok_dup)
+                self.assertIn("重复", err_dup)
+
+                ok_bad, _ = mgr.register([("a", lambda: None)])
+                self.assertFalse(ok_bad)
+
+                # 真实走 Win32 消息泵线程注册热键
+                ok1, err1 = mgr.register(
+                    [
+                        ("alt+q", lambda: triggered.set()),
+                        ("alt+z", lambda: None),
+                    ]
+                )
+                self.assertTrue(ok1, f"注册热键失败: {err1}")
+                self.assertEqual(len(registered), 2)
+
+                # 真实投递 WM_HOTKEY 到消息泵线程，验证回调触发
+                hm._user32.PostThreadMessageW(mgr._thread_id, hm.WM_HOTKEY, 1, 0)
+                self.assertTrue(triggered.wait(timeout=1.5), "WM_HOTKEY 回调未触发")
+
+                # 模拟新热键被占用 (1409)，验证自动回滚恢复旧热键
+                fail_next_vk["vk"] = ord("E")
+                ok_conflict, err_conflict = mgr.register([("alt+e", lambda: None)])
+                self.assertFalse(ok_conflict)
+                self.assertIn("1409", err_conflict)
+                self.assertEqual(len(registered), 2)
+
+                mgr.unregister_all()
+                self.assertEqual(len(registered), 0)
+            finally:
+                mgr.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

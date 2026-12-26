@@ -15,19 +15,21 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-import keyboard
 import pystray
 
 from autostart import is_autostart_enabled, set_autostart
 from clipboard_guard import (
     ClipboardSnapshot,
     clear_clipboard,
+    get_clipboard_sequence_number,
     get_clipboard_text,
     set_clipboard_text,
+    wait_for_clipboard_change,
 )
 from config import STYLE_OPTIONS, get_config_path, get_style_info, load_config, save_config
 from history_store import append_history
 from history_window import HistoryDialog
+from hotkey_manager import Win32HotkeyManager, send_ctrl_combo, wait_modifiers_released
 from llm_rewriter import LLMRewriter
 from logger import get_log_dir, get_logger, setup_logging
 from onboarding_window import OnboardingWizard
@@ -46,18 +48,6 @@ from window_guard import (
 logger = get_logger()
 
 
-def _release_hotkey_keys(hotkey: str) -> None:
-    """动态释放当前快捷键涉及的所有按键，避免后续模拟 Ctrl+A/C/V 时发生组合键粘滞。"""
-    for key in hotkey.split("+"):
-        k = key.strip()
-        if not k:
-            continue
-        try:
-            keyboard.release(k)
-        except Exception:
-            pass
-
-
 class DoubaoEnhancerApp:
     """插件主控应用，统一协调热键监听、托盘菜单、改写引擎、设置窗口、历史记录与 Toast 提示。"""
 
@@ -66,6 +56,7 @@ class DoubaoEnhancerApp:
         self._enhance_lock = threading.Lock()
         self._toast = ToastManager(display_ms=1500)
         self._tray_icon: Optional[pystray.Icon] = None
+        self._hotkey_mgr = Win32HotkeyManager()
         self._hotkey_registered: bool = False
         self._config: Dict[str, Any] = load_config()
         self._llm = LLMRewriter(self._config)
@@ -100,12 +91,10 @@ class DoubaoEnhancerApp:
             origin_title = get_window_title(origin_hwnd)
             prefer_uia = bool(self._config.get("prefer_uia", True))
 
-            # 2. 等待并动态释放热键按键，避免 Alt/Shift/Ctrl 粘滞冲突
-            time.sleep(0.12)
-            _release_hotkey_keys(self._hotkey)
-            time.sleep(0.05)
+            # 2. 事件等待触发热键的修饰键自然松开（取代固定长 sleep），防止按键粘滞
+            wait_modifiers_released(self._hotkey, timeout_sec=0.18)
 
-            # 3. 读取阶段：优先 Windows UIA 直读（全程不碰剪贴板），失败自动回落无损快照 + Ctrl+A/C
+            # 3. 读取阶段：优先 Windows UIA 直读（全程不碰剪贴板），失败自动回落无损快照 + 序列号事件等待
             raw_text = ""
             uia_read_ok = False
             if prefer_uia:
@@ -117,11 +106,11 @@ class DoubaoEnhancerApp:
             if not uia_read_ok:
                 snapshot = ClipboardSnapshot.capture()
                 clear_clipboard()
-                time.sleep(0.04)
-                keyboard.send("ctrl+a")
-                time.sleep(0.08)
-                keyboard.send("ctrl+c")
-                time.sleep(0.12)
+                seq_before = get_clipboard_sequence_number()
+                send_ctrl_combo("a")
+                time.sleep(0.025)
+                send_ctrl_combo("c")
+                wait_for_clipboard_change(seq_before, timeout_sec=0.25)
                 raw_text = get_clipboard_text()
                 read_channel = "剪贴板"
                 already_selected = True
@@ -205,11 +194,10 @@ class DoubaoEnhancerApp:
                 if snapshot is None:
                     snapshot = ClipboardSnapshot.capture()
                 set_clipboard_text(enhanced_text)
-                time.sleep(0.06)
                 if not already_selected:
-                    keyboard.send("ctrl+a")
-                    time.sleep(0.06)
-                keyboard.send("ctrl+v")
+                    send_ctrl_combo("a")
+                    time.sleep(0.025)
+                send_ctrl_combo("v")
                 write_channel = "剪贴板"
 
             # 8. 记录原文、结果与历史记录
@@ -245,7 +233,7 @@ class DoubaoEnhancerApp:
 
         finally:
             if snapshot is not None and not preserve_result_in_clipboard:
-                time.sleep(0.3)
+                time.sleep(0.18)
                 try:
                     snapshot.restore()
                 except Exception as exc:
@@ -276,9 +264,7 @@ class DoubaoEnhancerApp:
             origin_hwnd = get_foreground_hwnd()
             prefer_uia = bool(self._config.get("prefer_uia", True))
 
-            time.sleep(0.12)
-            _release_hotkey_keys(self._undo_hotkey)
-            time.sleep(0.05)
+            wait_modifiers_released(self._undo_hotkey, timeout_sec=0.18)
 
             if not is_same_foreground_window(origin_hwnd):
                 set_clipboard_text(self._last_original)
@@ -295,10 +281,9 @@ class DoubaoEnhancerApp:
             if not uia_write_ok:
                 snapshot = ClipboardSnapshot.capture()
                 set_clipboard_text(self._last_original)
-                time.sleep(0.06)
-                keyboard.send("ctrl+a")
-                time.sleep(0.06)
-                keyboard.send("ctrl+v")
+                send_ctrl_combo("a")
+                time.sleep(0.025)
+                send_ctrl_combo("v")
                 write_channel = "剪贴板"
 
             self._last_output = ""
@@ -314,7 +299,7 @@ class DoubaoEnhancerApp:
 
         finally:
             if snapshot is not None and not preserve_result_in_clipboard:
-                time.sleep(0.3)
+                time.sleep(0.18)
                 try:
                     snapshot.restore()
                 except Exception as exc:
@@ -342,22 +327,23 @@ class DoubaoEnhancerApp:
     # 热键注册与免重启热重载
     # ------------------------------------------------------------------
     def _register_hotkeys(self, hotkey: str, undo_hotkey: str) -> Tuple[bool, str]:
-        self._unhook_hotkeys()
-        try:
-            keyboard.add_hotkey(hotkey, self._on_hotkey_triggered)
-            keyboard.add_hotkey(undo_hotkey, self._on_undo_triggered)
+        ok, err = self._hotkey_mgr.register(
+            [
+                (hotkey, self._on_hotkey_triggered),
+                (undo_hotkey, self._on_undo_triggered),
+            ]
+        )
+        if ok:
             self._hotkey = hotkey
             self._undo_hotkey = undo_hotkey
             self._hotkey_registered = True
             return True, ""
-        except Exception as exc:
-            self._unhook_hotkeys()
-            return False, f"快捷键注册失败（请检查格式如 alt+q）：{exc}"
+        return False, err
 
     def _unhook_hotkeys(self) -> None:
         if self._hotkey_registered:
             try:
-                keyboard.unhook_all_hotkeys()
+                self._hotkey_mgr.unregister_all()
             except Exception:
                 pass
             self._hotkey_registered = False
@@ -531,6 +517,7 @@ class DoubaoEnhancerApp:
         logger.info("[退出] 正在释放热键与系统托盘...")
         self.enabled = False
         self._unhook_hotkeys()
+        self._hotkey_mgr.stop()
         try:
             icon.stop()
         except Exception:
@@ -582,11 +569,12 @@ class DoubaoEnhancerApp:
     # ------------------------------------------------------------------
     def run(self) -> None:
         logger.info("=" * 56)
-        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v3.0 启动")
+        logger.info("豆包意图增强伴生插件 (Doubao Prompt Enhancer) - v3.3 启动")
         logger.info(f"[引擎] {self._get_engine_label()}")
         logger.info(
-            f"[交互] UIA 直读直写：{'开' if self._config.get('prefer_uia', True) else '关'} | "
-            f"切窗防误贴：开 | 剪贴板全格式无损保护：开 | DPAPI 加密：开"
+            f"[交互] Win32 RegisterHotKey 无钩子热键：开 | 剪贴板序列号事件等待：开 | "
+            f"UIA 直读直写：{'开' if self._config.get('prefer_uia', True) else '关'} | "
+            f"切窗防误贴：开 | DPAPI 加密：开"
         )
         logger.info(
             f"[快捷键] 增强：{self._hotkey.upper()} | 还原：{self._undo_hotkey.upper()} | "
@@ -600,7 +588,7 @@ class DoubaoEnhancerApp:
 
         self._start_tray()
         self._toast.show(
-            f"✨ 豆包意图增强器 v3.2 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
+            f"✨ 豆包意图增强器 v3.3 已启动 ({self._hotkey.upper()} / 还原 {self._undo_hotkey.upper()})"
         )
         if not self._config.get("onboarding_completed", False):
             self._open_onboarding()
@@ -611,6 +599,7 @@ class DoubaoEnhancerApp:
             logger.info("[退出] 收到终端中断信号，正在清理...")
         finally:
             self._unhook_hotkeys()
+            self._hotkey_mgr.stop()
             if self._tray_icon is not None:
                 try:
                     self._tray_icon.stop()

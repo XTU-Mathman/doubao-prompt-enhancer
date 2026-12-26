@@ -48,7 +48,7 @@ jobs:
 
       - name: Build single-file executable
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --noconsole --icon "assets\app.ico" --name "DoubaoPromptEnhancer" --hidden-import "pystray._win32" --hidden-import "PIL._tkinter_finder" --hidden-import "keyboard._winkeyboard" main.py
+          python -m PyInstaller --noconfirm --clean --onefile --noconsole --icon "assets\app.ico" --name "DoubaoPromptEnhancer" --hidden-import "pystray._win32" --hidden-import "PIL._tkinter_finder" main.py
 
       - name: Package Chrome/Edge extension zip
         run: |

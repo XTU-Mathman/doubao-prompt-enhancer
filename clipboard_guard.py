@@ -61,6 +61,8 @@ if sys.platform == "win32":
     _user32.GetClipboardFormatNameW.restype = ctypes.c_int
     _user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
     _user32.RegisterClipboardFormatW.restype = wintypes.UINT
+    _user32.GetClipboardSequenceNumber.argtypes = []
+    _user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 
     _kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     _kernel32.GlobalAlloc.restype = ctypes.c_void_p
@@ -220,6 +222,39 @@ class ClipboardSnapshot:
             _user32.CloseClipboard()
 
         return restored_any
+
+
+def get_clipboard_sequence_number() -> int:
+    """返回当前 Windows 剪贴板全局序列号（每次剪贴板变更递增）；不可用时返回 0。"""
+    if _user32 is None:
+        return 0
+    try:
+        return int(_user32.GetClipboardSequenceNumber())
+    except Exception:
+        return 0
+
+
+def wait_for_clipboard_change(
+    prev_seq: int,
+    timeout_sec: float = 0.25,
+    poll_interval: float = 0.008,
+) -> bool:
+    """
+    基于 GetClipboardSequenceNumber() 事件等待剪贴板更新，取代固定长 sleep。
+    一旦检测到序列号变化立即返回 True；超时返回 False。
+    """
+    if _user32 is None or prev_seq <= 0:
+        time.sleep(min(0.08, max(0.01, timeout_sec)))
+        return False
+
+    deadline = time.perf_counter() + max(0.01, float(timeout_sec))
+    step = max(0.002, float(poll_interval))
+    while time.perf_counter() < deadline:
+        cur = get_clipboard_sequence_number()
+        if cur != 0 and cur != prev_seq:
+            return True
+        time.sleep(step)
+    return False
 
 
 def clear_clipboard() -> bool:
