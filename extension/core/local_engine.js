@@ -7,6 +7,7 @@
  */
 
 import { getStyleInfo } from "./config_schema.js";
+import { filterRelevantProfile } from "./profile_gate.js";
 import { SHARED_RULES } from "./shared_spec.js";
 
 export const TEMPLATE_MARKER = SHARED_RULES.template_marker;
@@ -143,119 +144,84 @@ export function buildEnhancedPrompt(text, style = "plain", userProfile = "", rec
   const sig = detectSignals(cleaned);
 
   const aud = sig.audiencePhrase;
-  const urgentHead = sig.isUrgent ? "我现在比较急，请先把立刻要做的第一步放最前面。" : "";
-  const compareTail = sig.isCompare ? "涉及多个选项时，直接用一张简明对比表列出优缺点。" : "";
+  const urgentHead = sig.isUrgent ? "我现在比较急，请把立刻要做的放最前面。" : "";
+  const compareTail = sig.isCompare ? "多选项请用简明对比列出优缺点。" : "";
 
   let body = "";
 
   if (sceneId === "health_diet") {
     const who = aud ? `给${aud}吃，` : "";
     body =
-      `${who}关于「${cleaned}」，请直接按红绿灯清单给我讲明白（先加一句仅供参考）：\n` +
-      "🟢 能不能吃 + 每次最多吃多少、什么时间吃最稳妥；\n" +
-      "🟡 吃的时候有什么搭配讲究；\n" +
-      "🔴 哪些类似食物要避雷，以及更安全的替代选择。\n" +
-      "全程大白话、别长篇大论。";
+      `${who}关于「${cleaned}」，请用大白话直接告诉我（仅供参考）：` +
+      "能不能吃、每次最多吃多少、什么搭配要避雷，以及更安全的替代选择。";
   } else if (sceneId === "health_report") {
-    const who = aud ? `这是${aud}的情况：` : "";
+    const who = aud ? `这是${aud}的体检情况：` : "";
     body =
-      `${who}「${cleaned}」。我看不懂专业医学词，请像耐心的门诊医生一样用生活例子打比方告诉我：\n` +
-      "1. 先给句定心丸：这事大概严不严重，常见是什么原因引起的？\n" +
-      "2. 接下来该复查还是直接看病？如果要去医院，挂【什么科】最对口？\n" +
-      "3. 平时饮食和作息最该改掉哪 2~3 个习惯？\n" +
-      "（开头提示非医疗诊断即可；如果缺具体数值，最后顺便问我一句。）";
+      `${who}「${cleaned}」。请用通俗例子讲明白：严不严重、常见原因是什么、` +
+      "需要复查还是挂【什么科】看医生，以及饮食作息最该改哪 2 点。（提示非医疗诊断即可）";
   } else if (sceneId === "health_symptom") {
-    const who = aud ? `${aud}遇到这个情况：` : "";
+    const who = aud ? `${aud}遇到：` : "";
     body =
-      `${urgentHead}${who}「${cleaned}」。请按轻重缓急帮我分三档判断（加一句仅供参考）：\n` +
-      "【居家观察】大概率是什么原因，在家能做哪些安全缓解措施？\n" +
-      "【尽快门诊】持续多久或什么情况该去医院，直接挂哪个科？\n" +
-      "【立刻急诊红线】出现哪 2~3 种危险信号必须马上去急诊？\n" +
-      "重点请加粗，最后可以问我 1~2 个症状细节帮你继续收窄。";
+      `${urgentHead}${who}「${cleaned}」。请按轻重分三档说清（仅供参考）：` +
+      "居家如何安全缓解、什么情况该去医院挂【什么科】、出现哪几种危险信号必须立刻急诊。";
   } else if (sceneId === "social_reply") {
     const who = aud ? `对方是${aud}，` : "";
-    const toneNote = sig.isGentle
-      ? "重点是把面子给足、尽量不伤和气。"
-      : "语气要像真人发微信，自然不尴尬。";
+    const toneNote = sig.isGentle ? "把面子给足、不伤和气。" : "像真人发微信一样自然。";
     body =
-      `${who}遇到这事不知道怎么回：「${cleaned}」。${toneNote}\n` +
-      "别讲大道理，直接给我 3 条能直接复制发微信的短回复：\n" +
-      "- 一条【温和兜底版】\n" +
-      "- 一条【礼貌但划清边界版】\n" +
-      "- 如果对方听完还继续追问，再给一句【顺势收尾话术】。";
+      `${who}遇到「${cleaned}」。${toneNote}` +
+      "别讲道理，直接给 3 条能复制发微信的短回复：温和兜底版、礼貌划边界版、对方追问时的收尾话术。";
   } else if (sceneId === "practical_doc") {
-    const who = aud ? `这是要发给${aud}的：` : "";
+    const who = aud ? `发给${aud}，` : "";
     body =
-      `${who}帮我写一下「${cleaned}」。\n` +
-      "直接出 2 份拿来就能用的成品，别写废话：\n" +
-      "① 【正式书面版】（带称呼与落款，需要我填姓名/日期的地方用【】空出来）；\n" +
-      "② 【微信精简版】（三五句话说清楚，适合手机直接发）。";
+      `${who}帮我写「${cleaned}」。直接出 2 份成品：` +
+      "① 正式书面版（姓名/日期用【】留空）；② 微信精简版（三五句话发手机）。";
   } else if (sceneId === "blessing_post") {
     const who = aud ? `面向${aud}，` : "";
     body =
-      `${who}想发一段内容：「${cleaned}」。\n` +
-      "直接给我 4 条拿来就能发的短文案，每条控制在 50 字以内：\n" +
-      "风格分别覆盖【走心真诚】【轻松俏皮】【大气简短】【带点小幽默】。\n" +
-      "要求：拒绝烂大街鸡汤和 AI 套话，不需要任何解释，直接列正文。";
+      `${who}想发「${cleaned}」。直接给 4 条 50 字内不俗气的短文案，` +
+      "涵盖真诚走心、轻松俏皮、大气简短、微幽默，不要解释直接列正文。";
   } else if (sceneId === "process_guide") {
-    const who = aud ? `帮${aud}办这件事：` : "";
+    const who = aud ? `帮${aud}办：` : "";
     const onlineTip = sig.isOnline
-      ? "优先告诉我能不能在手机（微信/支付宝/政务小程序）上直接办完，"
+      ? "优先说清在哪个微信/支付宝政务小程序办，"
       : "先说能不能手机线上办，";
     body =
-      `${urgentHead}${who}「${cleaned}」。请直接给一份保姆级办事通关清单：\n` +
-      `1. ${onlineTip}具体搜哪个小程序或去哪个窗口；\n` +
-      "2. 提前备好哪几样材料（用清单列出来）；\n" +
-      "3. 一步步操作流程，以及最容易白跑一趟的【避坑提醒】。\n" +
-      "若各地政策不同，先按全国通用做法讲，最后问我所在城市。";
+      `${urgentHead}${who}「${cleaned}」。${onlineTip}` +
+      "列出必备材料清单、一步步办理流程和最容易白跑的避坑点（各地不同先按通用做法讲）。";
   } else if (sceneId === "scam_check") {
-    const who = aud ? `${aud}碰到了这个事：` : "";
+    const who = aud ? `${aud}碰到：` : "";
     body =
-      `${urgentHead}${who}「${cleaned}」。请直接从【防骗核查】角度帮我把关：\n` +
-      "- 第一句先亮明判断：这大概率是正规的、擦边推销，还是典型骗局？\n" +
-      "- 拆解它最常见的套路或风险点在哪里；\n" +
-      "- 给 2 条立刻能验证真假的笨办法，以及绝对不能做的底线（比如转账、点链接、给验证码）。";
+      `${urgentHead}${who}「${cleaned}」。请按防骗视角把关：` +
+      "先判正规还是骗局、拆解常见套路风险，并给 2 条立刻能核验真假的办法与绝对底线。";
   } else if (sceneId === "concept_explain") {
     body = (
-      `「${cleaned}」这个我没太搞明白，请别照搬百科，按三步剥洋葱讲透：\n` +
-      "第一步：用一句大白话翻译，它到底是个啥；\n" +
-      "第二步：拿日常生活中买菜、存钱之类的小事打个比方；\n" +
-      "第三步：说清楚它跟我普通人的生活或钱包有什么实际关系。\n" +
-      compareTail
+      `「${cleaned}」没太搞懂，请别照搬百科：先用一句大白话说清它是啥，` +
+      `再拿日常生活打个比方，最后说明跟普通人钱包或生活有什么关系。${compareTail}`
     ).trim();
   } else if (sceneId === "shopping_compare") {
-    const who = aud ? `打算给${aud}买，` : "";
-    const budgetTip = sig.isBudget ? "我比较看重性价比、不想花冤枉钱。" : "";
+    const who = aud ? `给${aud}买，` : "";
+    const budgetTip = sig.isBudget ? "看重性价比不想花冤枉钱。" : "";
     body = (
-      `${who}想搞清楚「${cleaned}」。${budgetTip}\n` +
-      "请像懂行的朋友一样给我一份避坑导购：\n" +
-      "1. 挑选时只看哪 2~3 个硬指标就够了，哪些宣传词纯属智商税；\n" +
-      "2. 按【入门实用 / 主流性价比 / 一步到位】三个档位给选购方向；\n" +
-      "3. 加粗提醒最容易踩的 2 个坑。\n" +
-      compareTail
+      `${who}想搞懂「${cleaned}」。${budgetTip}` +
+      `请只说最关键的 2~3 个硬指标、按入门/主流/一步到位分档推荐，并点出最易踩的 2 个坑。${compareTail}`
     ).trim();
   } else if (sceneId === "howto_device") {
-    const who = aud ? `要教${aud}操作，` : "";
+    const who = aud ? `教${aud}操作：` : "";
     body =
-      `${urgentHead}${who}遇到了操作/设备问题：「${cleaned}」。\n` +
-      "请像手把手教家里长辈一样写步骤：\n" +
-      "- 每一步只写一个动作，点屏幕哪个位置、图标长什么样都写清楚（例如：点右下角【我】→【设置】）；\n" +
-      "- 如果是设备故障，按从简单到复杂的顺序给 3 个最常见的排查动作，别一上来就让我拆机。";
+      `${urgentHead}${who}「${cleaned}」。请一步一个动作写清点屏幕哪个位置和图标；` +
+      "若是设备故障，按由简到繁给 3 个常见排查动作。";
   } else if (sceneId === "cooking_recipe") {
     const who = aud ? `做给${aud}吃，` : "";
     body =
-      `${who}想做这道菜：「${cleaned}」。别写美食散文，直接给家常厨房速查卡：\n` +
-      "- 【备料清单】主料和调料精确到“几勺/几克/几片”；\n" +
-      "- 【实操步骤】写清楚火候大小和大概几分钟；\n" +
-      "- 【防翻车秘诀】点出最容易做老、做腥或粘锅的那 1 个关键细节。";
+      `${who}想做「${cleaned}」。直接给厨房速查：主料调料精确到几勺/几克、` +
+      "火候和大概几分钟，以及防腥防翻车最关键的 1 个细节。";
   } else {
-    const who = aud ? `这是关于${aud}的问题：` : "";
-    const budgetTip = sig.isBudget ? "优先给省钱、实惠的做法。" : "";
+    const who = aud ? `关于${aud}：` : "";
+    const budgetTip = sig.isBudget ? "优先给省钱实惠的做法。" : "";
     body = (
-      `${urgentHead}${who}「${cleaned}」。${budgetTip}\n` +
-      "请第一句话直接给核心结论，然后用 1、2、3 分点把具体做法写清楚，重点加粗、全程大白话。\n" +
-      compareTail +
-      "如果我没说清前提，先按最常见情况回答，最后再顺口问我 1~2 个补充问题。"
+      `${urgentHead}${who}「${cleaned}」。${budgetTip}` +
+      `请第一句先给结论，再用 1、2、3 分点写清具体做法。${compareTail}` +
+      "缺前提先按常见情况答，最后可问我 1~2 个补充信息。"
     ).trim();
   }
 
@@ -265,19 +231,13 @@ export function buildEnhancedPrompt(text, style = "plain", userProfile = "", rec
     extraLines.push(styleInfo.localHint);
   }
 
-  const cleanProfile = String(userProfile || "").trim();
-  if (cleanProfile) {
-    let compact = cleanProfile
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .join("；");
-    if (compact.length > 120) {
-      compact = compact.slice(0, 120).replace(/[；，,\s]+$/, "") + "...";
-    }
-    if (compact) {
-      extraLines.push(`补充背景：${compact}（仅与本问题相关时参考）。`);
-    }
+  const { filtered } = filterRelevantProfile(userProfile, sceneId, cleaned);
+  if (filtered) {
+    const compact =
+      filtered.length > 120
+        ? filtered.slice(0, 120).replace(/[；，,\s]+$/, "") + "..."
+        : filtered;
+    extraLines.push(`补充背景：${compact}。`);
   }
 
   const cleanCtx = String(recentContext || "").trim();

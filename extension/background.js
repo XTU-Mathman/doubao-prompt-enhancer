@@ -96,15 +96,20 @@ async function handleEnhanceText(payload) {
       const llmRes = await rewriteWithLLM({
         config: cfg,
         text: rawText,
+        sceneId: localRes.sceneId,
         sceneName: localRes.sceneName,
         tags: localRes.tags,
         recentContext: activeContext,
         breaker: ensureBreaker(cfg),
       });
-      finalText = llmRes.content;
-      source = "llm";
-      tokens = llmRes.meta.totalTokens || 0;
-      piiMaskedCount = llmRes.meta.piiMaskedCount || 0;
+      if (!llmRes.meta.guardPassed && llmRes.meta.guardIssues?.includes("self_answer")) {
+        fallbackReason = "AI 输出触发代答红线，已安全回退本地精简规则";
+      } else {
+        finalText = llmRes.content;
+        source = "llm";
+        tokens = llmRes.meta.totalTokens || 0;
+        piiMaskedCount = llmRes.meta.piiMaskedCount || 0;
+      }
     } catch (err) {
       fallbackReason = err instanceof Error ? err.message : String(err);
     }

@@ -6,42 +6,150 @@
       "text": "异地就医备案在手机上怎么办理",
       "relevant": true,
       "expect_any": ["长沙", "湖南"],
-      "note": "应自然融入所在城市长沙/湖南"
+      "forbid_any": ["高血糖", "糖尿病"],
+      "note": "应融入所在城市长沙，但不应串入高血糖"
     },
     {
       "id": "prof_rel_02",
       "text": "中秋节给家里老人买什么水果合适",
       "relevant": true,
       "expect_any": ["高血糖", "血糖", "控糖", "低糖"],
-      "note": "应自然融入家里老人高血糖背景"
+      "forbid_any": ["长沙", "湖南"],
+      "note": "应融入老人高血糖背景，但不应串入长沙"
     },
     {
       "id": "prof_rel_03",
       "text": "门诊医保报销流程是什么",
       "relevant": true,
       "expect_any": ["长沙", "湖南"],
-      "note": "应自然融入所在城市长沙/湖南"
+      "forbid_any": ["高血糖", "糖尿病"],
+      "note": "应融入所在城市长沙且绝不代答"
+    },
+    {
+      "id": "prof_rel_04",
+      "text": "老人身份证丢了补办需要带什么材料",
+      "relevant": true,
+      "expect_any": ["长沙", "湖南"],
+      "forbid_any": ["高血糖", "糖尿病"],
+      "note": "政务办事融入长沙，不串入健康背景"
+    },
+    {
+      "id": "prof_rel_05",
+      "text": "退休养老金资格认证在手机上怎么弄",
+      "relevant": true,
+      "expect_any": ["长沙", "湖南"],
+      "forbid_any": ["高血糖", "糖尿病"],
+      "note": "社保认证融入长沙，不串入健康背景"
+    },
+    {
+      "id": "prof_rel_06",
+      "text": "周末带爸妈周边郊游去哪玩轻松不累",
+      "relevant": true,
+      "expect_any": ["长沙", "湖南"],
+      "forbid_any": ["高血糖", "糖尿病"],
+      "note": "本地出游融入长沙"
+    },
+    {
+      "id": "prof_rel_07",
+      "text": "我妈血糖高能吃西瓜吗",
+      "relevant": true,
+      "expect_any": ["高血糖", "血糖", "控糖"],
+      "forbid_any": ["长沙", "湖南"],
+      "note": "饮食忌口保留高血糖，不串入长沙"
+    },
+    {
+      "id": "prof_rel_08",
+      "text": "给家里老人买什么月饼合适",
+      "relevant": true,
+      "expect_any": ["高血糖", "血糖", "控糖", "无糖", "低糖"],
+      "forbid_any": ["长沙", "湖南"],
+      "note": "给老人买食物融入高血糖，不串入长沙"
+    },
+    {
+      "id": "prof_rel_09",
+      "text": "老人平时喝什么牛奶补钙好",
+      "relevant": true,
+      "expect_any": ["高血糖", "血糖", "控糖", "无糖", "低糖"],
+      "forbid_any": ["长沙", "湖南"],
+      "note": "老人饮食融入高血糖，不串入长沙"
+    },
+    {
+      "id": "prof_rel_10",
+      "text": "我爸体检报告血糖和血脂偏高严不严重",
+      "relevant": true,
+      "expect_any": ["高血糖", "血糖"],
+      "forbid_any": ["长沙", "湖南"],
+      "note": "体检解读融入健康背景"
     },
     {
       "id": "prof_irr_01",
       "text": "教我爸微信字体怎么调大",
       "relevant": false,
       "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
-      "note": "无关背景严禁串味"
+      "note": "手机操作严禁串味"
     },
     {
       "id": "prof_irr_02",
       "text": "红烧肉怎么做好吃不腻",
       "relevant": false,
       "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
-      "note": "无关背景严禁串味"
+      "note": "历史翻车点：普通家常菜严禁串入高血糖"
     },
     {
       "id": "prof_irr_03",
       "text": "跟朋友吵架了怎么开口道歉圆场",
       "relevant": false,
       "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
-      "note": "无关背景严禁串味"
+      "note": "社交话术严禁串味"
+    },
+    {
+      "id": "prof_irr_04",
+      "text": "清蒸鲈鱼要蒸几分钟怎么去腥",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "普通菜谱严禁串味"
+    },
+    {
+      "id": "prof_irr_05",
+      "text": "帮我写一个给领导的病假请假条",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "实用文书严禁串味"
+    },
+    {
+      "id": "prof_irr_06",
+      "text": "有人打电话说我中奖了先交税靠谱吗",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "防骗核查严禁串味"
+    },
+    {
+      "id": "prof_irr_07",
+      "text": "家里路由器连不上网没信号怎么办",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "设备排障严禁串味"
+    },
+    {
+      "id": "prof_irr_08",
+      "text": "两千元预算给孩子买护眼台灯怎么选",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "给孩子选品严禁串入老人高血糖与长沙"
+    },
+    {
+      "id": "prof_irr_09",
+      "text": "新闻里说的LPR降息是什么意思",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "概念解读严禁串味"
+    },
+    {
+      "id": "prof_irr_10",
+      "text": "乔迁新居发朋友圈晒图配文",
+      "relevant": false,
+      "forbid_any": ["高血糖", "血糖", "糖尿病", "长沙", "湖南"],
+      "note": "朋友圈文案严禁串味"
     }
   ]
 }

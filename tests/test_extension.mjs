@@ -20,6 +20,8 @@ import {
   sanitizeContext,
 } from "../extension/core/context_detector.js";
 import { maskPII, restorePII } from "../extension/core/pii_guard.js";
+import { isSelfAnswering, validateRewrite } from "../extension/core/output_guard.js";
+import { filterRelevantProfile } from "../extension/core/profile_gate.js";
 import {
   TEMPLATE_MARKER,
   buildEnhancedPrompt,
@@ -426,6 +428,78 @@ test("6.1 & 6.2 本地 PII 脱敏还原与非 HTTPS 明文远端强拦截", asyn
     describePrivacyMode({ ...DEFAULT_CONFIG, apiKey: "sk-1", baseUrl: "http://remote.example.com/v1" }).level,
     "warn"
   );
+});
+
+test("v3.6 输出后置校验、低温纠偏重试与结构化画像前置门控", async () => {
+  // 代答检测
+  const bad = "长沙这边看门诊，医保怎么报？带卡去挂号，医生开单后直接刷医保，当场结。";
+  assert.equal(isSelfAnswering("门诊医保报销流程是什么", bad), true);
+  assert.equal(validateRewrite("门诊医保报销流程是什么", bad).ok, false);
+
+  // 丢主语检测
+  const dropped = validateRewrite("我妈血糖高能吃西瓜吗", "血糖高能吃西瓜吗？请先给结论。");
+  assert.equal(dropped.ok, false);
+  assert.ok(dropped.issues.some((x) => x.startsWith("dropped_subject:")));
+
+  // 结构化画像前置门控：红烧肉必须过滤掉高血糖和长沙
+  const profile = "所在城市：长沙\n家里老人有高血糖\n回答尽量简短大白话";
+  const cookGate = filterRelevantProfile(profile, "cooking_recipe", "红烧肉怎么做好吃不腻");
+  assert.ok(!cookGate.filtered.includes("高血糖"));
+  assert.ok(!cookGate.filtered.includes("长沙"));
+  assert.ok(cookGate.filtered.includes("回答尽量简短大白话"));
+
+  const procGate = filterRelevantProfile(profile, "process_guide", "异地就医备案在手机上怎么办理");
+  assert.ok(procGate.filtered.includes("长沙"));
+  assert.ok(!procGate.filtered.includes("高血糖"));
+
+  // 实测回归：“补办”不得误命中健康，“领导，我…”直接代写必须拦截
+  const idGate = filterRelevantProfile(profile, "process_guide", "老人身份证丢了补办需要带什么材料");
+  assert.ok(idGate.filtered.includes("长沙"));
+  assert.ok(!idGate.filtered.includes("高血糖"));
+  assert.equal(isSelfAnswering("帮我写一个给领导的病假请假条", "领导，我身体不太舒服，想请个假休息几天，您看行不？"), true);
+  assert.equal(isSelfAnswering("给妈妈过六十大寿的祝福语", "妈，您六十岁了，愿您天天开心！"), true);
+  assert.equal(isSelfAnswering("帮我写一个给领导的病假请假条", "请帮我写一份给领导的病假请假条，附正式版和微信版。"), false);
+
+  // 验证 rewriteWithLLM 首次代答触发低温重试并注入场景侧重指令
+  const calls = [];
+  const replies = [
+    "长沙这边看门诊医保怎么报？带卡去挂号，医生开单后直接刷医保。",
+    "在长沙看门诊，医保报销流程怎么走？请说清能否线上办、材料和步骤。",
+  ];
+  const retryFetch = async (_url, opts) => {
+    calls.push(JSON.parse(opts.body));
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          choices: [{ message: { content: replies.shift() } }],
+          usage: { total_tokens: 135 },
+        };
+      },
+    };
+  };
+  const res = await rewriteWithLLM({
+    config: {
+      ...DEFAULT_CONFIG,
+      apiKey: "sk-test",
+      baseUrl: "https://api.deepseek.com/v1",
+      profileEnabled: true,
+      userProfile: profile,
+    },
+    text: "门诊医保报销流程是什么",
+    sceneId: "process_guide",
+    sceneName: "办事流程攻略",
+    fetchImpl: retryFetch,
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(res.meta.guardRetried, true);
+  assert.equal(res.meta.guardPassed, true);
+  assert.ok(calls[0].messages[1].content.includes("建议侧重:"));
+  assert.ok(calls[0].messages[1].content.includes("长沙"));
+  assert.ok(!calls[0].messages[1].content.includes("高血糖"));
+  assert.ok(calls[1].temperature <= 0.2);
+  assert.ok(calls[1].messages[1].content.includes("纠偏要求:"));
 });
 
 test("DOM 适配器精准探测主聊天输入框并兼容 textarea / contenteditable 读写", () => {

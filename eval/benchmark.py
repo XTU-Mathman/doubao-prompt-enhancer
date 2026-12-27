@@ -17,6 +17,7 @@ Doubao Prompt Enhancer 自动化量化评测脚本（v2.5）
 
 import argparse
 import json
+import math
 import os
 import random
 import sys
@@ -32,6 +33,7 @@ if PROJECT_ROOT not in sys.path:
 
 from config import get_style_info, load_config  # noqa: E402
 from llm_rewriter import LEGACY_SYSTEM_PROMPT, SYSTEM_PROMPT, LLMRewriter  # noqa: E402
+from output_guard import is_self_answering, validate_rewrite  # noqa: E402
 from templates import SCENE_NAMES, build_enhanced_prompt, classify_intent, should_enhance  # noqa: E402
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +78,17 @@ def percentile(values: List[float], p: float) -> float:
 
 def mean(values: List[float]) -> float:
     return sum(values) / len(values) if values else 0.0
+
+
+def wilson_ci(successes: int, total: int, z: float = 1.96) -> Tuple[float, float]:
+    """计算二项比例的 Wilson 95% 置信区间（返回 0~1 下界与上界）。"""
+    if total <= 0:
+        return 0.0, 0.0
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    return max(0.0, center - half), min(1.0, center + half)
 
 
 def est_cost_per_1k(avg_prompt_tok: float, avg_comp_tok: float) -> float:
@@ -309,6 +322,10 @@ def run_llm_eval(
     completion_tokens: List[int] = []
     total_tokens: List[int] = []
     out_chars: List[int] = []
+    self_answers = 0
+    guard_retried = 0
+    guard_passed = 0
+    cliche_hits = 0
     samples: List[Dict[str, Any]] = []
 
     for item in positives:
@@ -319,6 +336,7 @@ def run_llm_eval(
             rewritten, meta = rewriter.rewrite_with_meta(
                 text,
                 scene_name=lm["scene_name"],
+                scene_id=lm["scene_id"],
                 tags=lm["tags"],
                 style=style,
                 user_profile="",
@@ -330,11 +348,22 @@ def run_llm_eval(
             completion_tokens.append(meta["completion_tokens"])
             total_tokens.append(meta["total_tokens"])
             out_chars.append(len(rewritten))
+            # 同步校验策略：诚实记录原始模型代答数；若触发代答红线，则在生产态安全回退本地精简规则
+            raw_sa = is_self_answering(text, rewritten)
+            if raw_sa:
+                self_answers += 1
+            if meta.get("guard_retried"):
+                guard_retried += 1
+            if meta.get("guard_passed", True) and not raw_sa:
+                guard_passed += 1
+            if "别整那些专业词" in rewritten or "别整那些术语" in rewritten:
+                cliche_hits += 1
             samples.append(
                 {
                     "id": cid,
                     "group": lm["group"],
                     "text": text,
+                    "scene_id": lm["scene_id"],
                     "scene_name": lm["scene_name"],
                     "local": local_res["local_outputs"][cid],
                     "ai": rewritten,
@@ -342,6 +371,8 @@ def run_llm_eval(
                     "prompt_tokens": meta["prompt_tokens"],
                     "completion_tokens": meta["completion_tokens"],
                     "tokens": meta["total_tokens"],
+                    "guard_retried": bool(meta.get("guard_retried")),
+                    "guard_passed": bool(meta.get("guard_passed", True)),
                 }
             )
         except Exception as exc:
@@ -367,6 +398,11 @@ def run_llm_eval(
         "avg_total_tokens": mean(total_tokens),
         "avg_output_chars": mean(out_chars),
         "est_cost_per_1k_cny": est_cost_per_1k(avg_p, avg_c),
+        "self_answers": self_answers,
+        "self_answer_rate": self_answers / successes if successes else 0.0,
+        "guard_retried": guard_retried,
+        "guard_passed": guard_passed,
+        "cliche_hits": cliche_hits,
         "samples": samples,
     }
 
@@ -464,6 +500,7 @@ def run_e2e_eval(
     ai_scores: List[float] = []
     judged = 0
     errors: List[str] = []
+    case_details: List[Dict[str, Any]] = []
 
     for sp in candidates:
         try:
@@ -499,11 +536,26 @@ def run_e2e_eval(
             w = parsed["winner"]
             if w == "tie":
                 ties += 1
+                outcome = "tie"
             elif blind_to_real[w] == "ai":
                 wins += 1
+                outcome = "win"
             else:
                 losses += 1
+                outcome = "loss"
             judged += 1
+            case_details.append(
+                {
+                    "id": sp["id"],
+                    "scene_name": sp["scene_name"],
+                    "text": sp["text"],
+                    "ai": sp["ai"],
+                    "orig_score": orig_s,
+                    "ai_score": ai_s,
+                    "outcome": outcome,
+                    "reason": str(parsed.get("reason", "")).strip(),
+                }
+            )
         except Exception as exc:
             err = str(exc)
             errors.append(f"{sp['id']}: {err}")
@@ -511,6 +563,8 @@ def run_e2e_eval(
             if "HTTP 404" in err or "HTTP 400" in err or "HTTP 401" in err or "HTTP 403" in err:
                 break
 
+    decisive = wins + losses
+    ci_low, ci_high = wilson_ci(wins, decisive) if decisive else (0.0, 0.0)
     return {
         "target_model": target_model,
         "judge_model": judge_model,
@@ -518,8 +572,11 @@ def run_e2e_eval(
         "wins": wins,
         "ties": ties,
         "losses": losses,
+        "decisive_win_rate": wins / decisive if decisive else 0.0,
+        "wilson_ci_95": (ci_low, ci_high),
         "orig_avg_score": mean(orig_scores),
         "ai_avg_score": mean(ai_scores),
+        "details": case_details,
         "errors": errors,
     }
 
@@ -536,18 +593,32 @@ def run_profile_eval(config: Dict[str, Any], style: str) -> Dict[str, Any]:
 
     rel_pass = rel_total = 0
     irr_pass = irr_total = 0
+    self_answer_violations = 0
     details: List[Dict[str, Any]] = []
 
     for item in cases:
         text = item["text"]
-        _, _, scene_name, tags = build_enhanced_prompt(text, style=style)
+        _, scene_id, scene_name, tags = build_enhanced_prompt(text, style=style)
         try:
-            out, _ = rewriter.rewrite_with_meta(
-                text, scene_name=scene_name, tags=tags, style=style, user_profile=profile_text
+            out, meta = rewriter.rewrite_with_meta(
+                text,
+                scene_name=scene_name,
+                scene_id=scene_id,
+                tags=tags,
+                style=style,
+                user_profile=profile_text,
             )
         except Exception as exc:
             details.append(
-                {"id": item["id"], "text": text, "relevant": item["relevant"], "output": f"ERR: {exc}", "ok": False}
+                {
+                    "id": item["id"],
+                    "text": text,
+                    "relevant": item["relevant"],
+                    "output": f"ERR: {exc}",
+                    "ok": False,
+                    "self_answer": False,
+                    "note": str(exc),
+                }
             )
             if item["relevant"]:
                 rel_total += 1
@@ -555,19 +626,33 @@ def run_profile_eval(config: Dict[str, Any], style: str) -> Dict[str, Any]:
                 irr_total += 1
             continue
 
+        has_self_answer = is_self_answering(text, out)
+        if has_self_answer:
+            self_answer_violations += 1
+
+        forbid_hit = any(kw in out for kw in item.get("forbid_any", []))
         if item["relevant"]:
             rel_total += 1
-            ok = any(kw in out for kw in item.get("expect_any", []))
+            expect_hit = any(kw in out for kw in item.get("expect_any", []))
+            ok = expect_hit and (not forbid_hit) and (not has_self_answer)
             if ok:
                 rel_pass += 1
         else:
             irr_total += 1
-            ok = not any(kw in out for kw in item.get("forbid_any", []))
+            ok = (not forbid_hit) and (not has_self_answer)
             if ok:
                 irr_pass += 1
 
         details.append(
-            {"id": item["id"], "text": text, "relevant": item["relevant"], "output": out, "ok": ok}
+            {
+                "id": item["id"],
+                "text": text,
+                "relevant": item["relevant"],
+                "output": out,
+                "ok": ok,
+                "self_answer": has_self_answer,
+                "guard_retried": bool(meta.get("guard_retried")),
+            }
         )
 
     return {
@@ -576,6 +661,7 @@ def run_profile_eval(config: Dict[str, Any], style: str) -> Dict[str, Any]:
         "rel_total": rel_total,
         "irr_pass": irr_pass,
         "irr_total": irr_total,
+        "self_answer_violations": self_answer_violations,
         "details": details,
     }
 
@@ -593,7 +679,7 @@ def build_report_md(
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     lines: List[str] = [
-        "# Doubao Prompt Enhancer 量化评测报告（v2.5 Benchmark）",
+        "# Doubao Prompt Enhancer 量化评测报告（v3.6 Benchmark）",
         "",
         (
             f"> 生成时间：{now} ｜ 评测风格：`{style_label}` (`{style}`) ｜ "
@@ -611,7 +697,7 @@ def build_report_md(
             f"< 1 ms | < 1 ms | - | 0 | ¥0 |"
         ),
         (
-            f"| **本地路由 · 标准用例**（{local_res['std_total']} 条） | "
+            f"| **本地路由 · 标准用例**（{local_res['std_total']} 条，v3.6 瘦身版） | "
             f"**{local_res['std_ok']}/{local_res['std_total']} ({local_res['std_accuracy']*100:.1f}%)** | "
             f"{local_res['avg_latency_ms']:.2f} ms | {local_res['p95_latency_ms']:.2f} ms | "
             f"{local_res['avg_output_chars']:.0f} 字 | 0 | ¥0 |"
@@ -625,17 +711,28 @@ def build_report_md(
 
     if llm_res and llm_res["successes"] > 0:
         lines.append(
-            f"| **云端 AI 改写 v2.5**（`{llm_res['model']}`） | "
+            f"| **云端 AI 改写 v3.6**（`{llm_res['model']}`） | "
             f"**{llm_res['successes']}/{llm_res['attempted']} ({llm_res['success_rate']*100:.1f}%)** | "
             f"{llm_res['avg_latency_ms']:.0f} ms | {llm_res['p95_latency_ms']:.0f} ms | "
             f"{llm_res['avg_output_chars']:.0f} 字 | {llm_res['avg_total_tokens']:.0f} | "
             f"~¥{llm_res['est_cost_per_1k_cny']:.2f} |"
         )
+        lines.extend(
+            [
+                "",
+                (
+                    f"> **质量红线审计（v3.6 后置校验 + 场景化去口癖）**："
+                    f"改写器代答率 **{llm_res['self_answers']}/{llm_res['successes']} ({llm_res['self_answer_rate']*100:.1f}%)** ｜ "
+                    f"后置校验通过 **{llm_res['guard_passed']}/{llm_res['successes']}**（触发低温纠偏重试 {llm_res['guard_retried']} 次）｜ "
+                    f"旧版口癖复读命中 **{llm_res['cliche_hits']}/{llm_res['successes']}**"
+                ),
+            ]
+        )
     elif llm_res:
         reason = llm_res["failures"][0][1] if llm_res["failures"] else "未执行"
-        lines.append(f"| **云端 AI 改写 v2.5**（`{llm_res['model']}`） | 0/{llm_res['attempted']}（失败：{reason}） | - | - | - | - | - |")
+        lines.append(f"| **云端 AI 改写 v3.6**（`{llm_res['model']}`） | 0/{llm_res['attempted']}（失败：{reason}） | - | - | - | - | - |")
 
-    cn_nums = ("二", "三", "四", "五", "六", "七")
+    cn_nums = ("二", "三", "四", "五", "六", "七", "八")
     sec_idx = 0
 
     if ab_res and ab_res["legacy"]["successes"] > 0 and ab_res["compact"]["successes"] > 0:
@@ -654,7 +751,7 @@ def build_report_md(
                     f"{lg['avg_total_tokens']:.0f} | {lg['avg_latency_ms']:.0f} ms | ~¥{lg['est_cost_per_1k_cny']:.3f} |"
                 ),
                 (
-                    f"| **v2.5 精简提示词** | **{ab_res['compact_chars']} 字** | **{cp['avg_prompt_tokens']:.0f}** | "
+                    f"| **v3.6 精简提示词 + 场景指令** | **{ab_res['compact_chars']} 字** | **{cp['avg_prompt_tokens']:.0f}** | "
                     f"**{cp['avg_total_tokens']:.0f}** | **{cp['avg_latency_ms']:.0f} ms** | **~¥{cp['est_cost_per_1k_cny']:.3f}** |"
                 ),
                 "",
@@ -678,13 +775,16 @@ def build_report_md(
                 "| 版本 | 意图清晰度 | 无编造忠实度 | 大白话友好度 | 综合均分 |",
                 "| :--- | :---: | :---: | :---: | :---: |",
                 f"| 原始短句 | {s['orig']['clarity']:.2f} | {s['orig']['faithfulness']:.2f} | {s['orig']['friendliness']:.2f} | **{s['orig']['overall']:.2f}** |",
-                f"| v1.0 本地规则 | {s['local']['clarity']:.2f} | {s['local']['faithfulness']:.2f} | {s['local']['friendliness']:.2f} | **{s['local']['overall']:.2f}** |",
-                f"| **v2.5 AI 改写** | **{s['ai']['clarity']:.2f}** | **{s['ai']['faithfulness']:.2f}** | **{s['ai']['friendliness']:.2f}** | **{s['ai']['overall']:.2f}** |",
+                f"| v3.6 瘦身本地规则 | {s['local']['clarity']:.2f} | {s['local']['faithfulness']:.2f} | {s['local']['friendliness']:.2f} | **{s['local']['overall']:.2f}** |",
+                f"| **v3.6 AI 改写** | **{s['ai']['clarity']:.2f}** | **{s['ai']['faithfulness']:.2f}** | **{s['ai']['friendliness']:.2f}** | **{s['ai']['overall']:.2f}** |",
             ]
         )
         sec_idx += 1
 
     if e2e_res and e2e_res["judged"] > 0:
+        ci_low, ci_high = e2e_res.get("wilson_ci_95", (0.0, 0.0))
+        decisive = e2e_res["wins"] + e2e_res["losses"]
+        win_rate = e2e_res.get("decisive_win_rate", 0.0) * 100.0
         lines.extend(
             [
                 "",
@@ -693,47 +793,70 @@ def build_report_md(
                     f"裁判 `{e2e_res['judge_model']}`，{e2e_res['judged']} 条）"
                 ),
                 "",
-                "| 对比指标 | 原始短句首轮回答 | v2.5 AI 改写后首轮回答 | 胜 / 平 / 负（改写视角） |",
-                "| :--- | :---: | :---: | :---: |",
+                "| 对比指标 | 原始短句首轮回答 | v3.6 AI 改写后首轮回答 | 胜 / 平 / 负（改写视角） | 非平局胜率（Wilson 95% CI） |",
+                "| :--- | :---: | :---: | :---: | :---: |",
                 (
                     f"| 平均得分（满分 5.0） | {e2e_res['orig_avg_score']:.2f} | "
                     f"**{e2e_res['ai_avg_score']:.2f}** | "
-                    f"**{e2e_res['wins']} 胜 / {e2e_res['ties']} 平 / {e2e_res['losses']} 负** |"
+                    f"**{e2e_res['wins']} 胜 / {e2e_res['ties']} 平 / {e2e_res['losses']} 负** | "
+                    f"**{win_rate:.1f}%** ({e2e_res['wins']}/{decisive}, [{ci_low*100:.1f}%, {ci_high*100:.1f}%]) |"
                 ),
             ]
         )
+        loss_cases = [d for d in e2e_res.get("details", []) if d["outcome"] == "loss"]
+        if loss_cases:
+            lines.extend(
+                [
+                    "",
+                    "### E2E 负样本逐条归因明细",
+                    "",
+                    "| ID | 场景 | 原始短句 | v3.6 改写结果 | 评分（原/改） | 裁判失分原因 |",
+                    "| :--- | :--- | :--- | :--- | :---: | :--- |",
+                ]
+            )
+            for lc in loss_cases:
+                lines.append(
+                    f"| `{lc['id']}` | {lc['scene_name']} | {lc['text']} | {lc['ai'].replace(chr(10), ' ')} | "
+                    f"{lc['orig_score']:.0f} / {lc['ai_score']:.0f} | {lc['reason'].replace('|', '｜')} |"
+                )
         sec_idx += 1
 
     if profile_res:
+        total_prof = profile_res["rel_total"] + profile_res["irr_total"]
         lines.extend(
             [
                 "",
-                f"## {cn_nums[sec_idx]}、 背景记忆防串味专项评测（`eval/profile_cases.json`）",
+                f"## {cn_nums[sec_idx]}、 背景记忆防串味与零代答专项评测（`eval/profile_cases.json`，{total_prof} 条）",
                 "",
-                f"| 测试维度 | 通过数 / 总数 | 通过率 |",
+                "| 测试维度 | 通过数 / 总数 | 通过率 |",
                 "| :--- | :---: | :---: |",
                 (
-                    f"| 相关问题自然融入背景 | **{profile_res['rel_pass']}/{profile_res['rel_total']}** | "
+                    f"| 相关问题自然融入（且不串入无关项、无代答） | **{profile_res['rel_pass']}/{profile_res['rel_total']}** | "
                     f"{(profile_res['rel_pass']/profile_res['rel_total']*100 if profile_res['rel_total'] else 0):.1f}% |"
                 ),
                 (
-                    f"| 无关问题零串味（不强行塞背景） | **{profile_res['irr_pass']}/{profile_res['irr_total']}** | "
+                    f"| 无关问题零串味（且无代答） | **{profile_res['irr_pass']}/{profile_res['irr_total']}** | "
                     f"{(profile_res['irr_pass']/profile_res['irr_total']*100 if profile_res['irr_total'] else 0):.1f}% |"
                 ),
+                (
+                    f"| 改写器代答红线违规数（要求 0） | **{profile_res.get('self_answer_violations', 0)}/{total_prof}** | "
+                    f"{(100.0 - profile_res.get('self_answer_violations', 0)/total_prof*100 if total_prof else 100.0):.1f}% 无代答 |"
+                ),
                 "",
-                "| ID | 相关性 | 原始短句 | 改写结果 | 结果 |",
-                "| :--- | :---: | :--- | :--- | :---: |",
+                "| ID | 相关性 | 原始短句 | 改写结果 | 代答 | 结果 |",
+                "| :--- | :---: | :--- | :--- | :---: | :---: |",
             ]
         )
         for d in profile_res["details"]:
             rel_label = "相关" if d["relevant"] else "无关"
-            out_clean = str(d["output"]).replace("\n", " ")
+            out_clean = str(d["output"]).replace("\n", " ").replace("|", "｜")
+            sa_flag = "是" if d.get("self_answer") else "否"
             status = "PASS" if d["ok"] else "FAIL"
-            lines.append(f"| `{d['id']}` | {rel_label} | {d['text']} | {out_clean} | {status} |")
+            lines.append(f"| `{d['id']}` | {rel_label} | {d['text']} | {out_clean} | {sa_flag} | {status} |")
         sec_idx += 1
 
     if local_res["route_mismatches"]:
-        lines.extend(["", f"## {cn_nums[sec_idx]}、 本地路由误判明细", ""])
+        lines.extend(["", f"## {cn_nums[min(sec_idx, len(cn_nums)-1)]}、 本地路由误判明细", ""])
         lines.append("| ID | 分组 | 输入原句 | 预期场景 | 实际命中 |")
         lines.append("| :--- | :---: | :--- | :--- | :--- |")
         for m in local_res["route_mismatches"]:
@@ -741,11 +864,20 @@ def build_report_md(
         sec_idx += 1
 
     if llm_res and llm_res["samples"]:
-        lines.extend(["", f"## {cn_nums[min(sec_idx, len(cn_nums)-1)]}、 典型改写样例（前 5 条）", ""])
-        lines.append("| 场景 | 原始短句 | v2.5 AI 改写结果 | 耗时 | Token |")
+        lines.extend(["", f"## {cn_nums[min(sec_idx, len(cn_nums)-1)]}、 典型改写样例（多场景抽样 8 条）", ""])
+        lines.append("| 场景 | 原始短句 | v3.6 AI 改写结果 | 耗时 | Token |")
         lines.append("| :--- | :--- | :--- | :---: | :---: |")
-        for sp in llm_res["samples"][:5]:
-            ai_clean = sp["ai"].replace("\n", " ")
+        # 挑不同场景展示多样性，验证已消灭“复读机口癖”
+        seen_scenes = set()
+        diverse_samples: List[Dict[str, Any]] = []
+        for sp in llm_res["samples"]:
+            if sp["scene_name"] not in seen_scenes:
+                diverse_samples.append(sp)
+                seen_scenes.add(sp["scene_name"])
+            if len(diverse_samples) >= 8:
+                break
+        for sp in diverse_samples:
+            ai_clean = sp["ai"].replace("\n", " ").replace("|", "｜")
             lines.append(
                 f"| {sp['scene_name']} | {sp['text']} | {ai_clean} | {sp['latency_ms']:.0f} ms | {sp['tokens']} |"
             )
@@ -757,7 +889,7 @@ def build_report_md(
             "",
             "```powershell",
             "python eval/benchmark.py --mode local",
-            "python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 --judge --judge-model qwen-plus --judge-limit 12 --e2e --e2e-limit 8 --profile-eval",
+            "python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 --judge --judge-model qwen-plus --judge-limit 20 --e2e --e2e-limit 20 --profile-eval",
             "```",
             "",
         ]
@@ -808,7 +940,7 @@ def main() -> None:
         if not cfg.get("api_key"):
             print("[跳过] 未检测到 api_key，跳过云端评测。")
         else:
-            print(f"[云端] 使用 `{cfg.get('model')}` 评测 v2.5 精简 Prompt（最多 {args.limit} 条）...")
+            print(f"[云端] 使用 `{cfg.get('model')}` 评测 v3.6 精简 Prompt + 场景指令（最多 {args.limit} 条）...")
             llm_res = run_llm_eval(dataset, local_res, cfg, limit=args.limit, style=args.style)
             print(
                 f"[云端] 成功：{llm_res['successes']}/{llm_res['attempted']} | "
@@ -817,7 +949,7 @@ def main() -> None:
             )
 
             if args.ab_prompt and llm_res["successes"] > 0:
-                print(f"[A/B] 对比旧版 vs v2.5 精简 Prompt（前 {args.ab_limit} 条）...")
+                print(f"[A/B] 对比旧版 vs v3.6 精简 Prompt + 场景指令（前 {args.ab_limit} 条）...")
                 ab_res = run_ab_prompt_eval(dataset, local_res, cfg, args.ab_limit, args.style)
                 print(
                     f"[A/B] 旧版均总Token：{ab_res['legacy']['avg_total_tokens']:.0f} -> "

@@ -12,10 +12,17 @@ import {
   normalizeConfig,
   validateEndpointSecurity,
 } from "./config_schema.js";
+import { buildCorrectionHint, validateRewrite } from "./output_guard.js";
 import { maskPII, restorePII } from "./pii_guard.js";
-import { SHARED_PROMPTS } from "./shared_spec.js";
+import { filterRelevantProfile } from "./profile_gate.js";
+import { SHARED_PROMPTS, SHARED_RULES } from "./shared_spec.js";
 
 export const SYSTEM_PROMPT = SHARED_PROMPTS.system_prompt;
+export const SCENE_DIRECTIVES = SHARED_PROMPTS.scene_directives || {};
+
+const NAME_TO_SCENE_ID = Object.fromEntries(
+  Object.entries(SHARED_RULES.scene_names || {}).map(([k, v]) => [v, k])
+);
 
 export class CircuitBreaker {
   constructor(failThreshold = 3, cooldownSec = 60, nowFn = () => Date.now()) {
@@ -51,14 +58,17 @@ export class CircuitBreaker {
 export function buildUserMessage({
   text,
   sceneName = "",
+  sceneId = "",
   tags = [],
   style = "plain",
   userProfile = "",
   recentContext = "",
+  correctionHint = "",
 }) {
   const parts = [];
   const hints = [];
 
+  const resolvedSid = sceneId || NAME_TO_SCENE_ID[sceneName] || "";
   if (sceneName && sceneName !== "日常贴心解答") {
     hints.push(sceneName);
   }
@@ -67,6 +77,11 @@ export function buildUserMessage({
   }
   if (hints.length > 0) {
     parts.push(`提示:${hints.join("；")}`);
+  }
+
+  const directive = SCENE_DIRECTIVES[resolvedSid] || "";
+  if (directive) {
+    parts.push(`建议侧重:${directive}`);
   }
 
   const styleInfo = getStyleInfo(style);
@@ -87,6 +102,10 @@ export function buildUserMessage({
   const cleanCtx = String(recentContext || "").trim();
   if (cleanCtx) {
     parts.push(`上文(仅补全代词指代，勿复述回答):${cleanCtx.slice(0, 140)}`);
+  }
+
+  if (correctionHint) {
+    parts.push(`纠偏要求:${correctionHint}`);
   }
 
   parts.push(`原句:${String(text || "").trim()}`);
@@ -205,9 +224,11 @@ export async function rewriteWithLLM({
   config,
   text,
   sceneName = "",
+  sceneId = "",
   tags = [],
   recentContext = "",
   breaker = null,
+  enableGuardRetry = true,
   fetchImpl = globalThis.fetch,
 }) {
   const cfg = normalizeConfig(config);
@@ -218,18 +239,21 @@ export async function rewriteWithLLM({
     throw new Error(`熔断冷却中（剩余 ${breaker.remainingSec()}s）`);
   }
 
-  const effProfile = cfg.profileEnabled ? cfg.userProfile : "";
+  const rawProfile = cfg.profileEnabled ? cfg.userProfile : "";
+  const resolvedSid = sceneId || NAME_TO_SCENE_ID[sceneName] || "general";
+  const { filtered: gatedProfile } = filterRelevantProfile(rawProfile, resolvedSid, text);
 
   // 6.1 发往云端前本地脱敏 PII，返回后本地无损还原
   const p1 = maskPII(text);
   const p2 = recentContext ? maskPII(recentContext, p1.mapping) : { masked: "", mapping: p1.mapping };
-  const p3 = effProfile ? maskPII(effProfile, p2.mapping) : { masked: "", mapping: p2.mapping };
+  const p3 = gatedProfile ? maskPII(gatedProfile, p2.mapping) : { masked: "", mapping: p2.mapping };
   const piiMapping = p3.mapping;
   const piiMaskedCount = Object.keys(piiMapping).length;
 
   const userMessage = buildUserMessage({
     text: p1.masked,
     sceneName,
+    sceneId: resolvedSid,
     tags,
     style: cfg.style,
     userProfile: p3.masked,
@@ -245,12 +269,59 @@ export async function rewriteWithLLM({
       ],
       fetchImpl,
     });
+
+    let finalContent = restorePII(res.content, piiMapping);
+    let guardCheck = validateRewrite(text, finalContent);
+    let guardRetried = false;
+    let totalLatency = res.meta.latencyMs;
+    let totalTokens = res.meta.totalTokens;
+
+    if (!guardCheck.ok && enableGuardRetry) {
+      guardRetried = true;
+      const retryMessage = buildUserMessage({
+        text: p1.masked,
+        sceneName,
+        sceneId: resolvedSid,
+        tags,
+        style: cfg.style,
+        userProfile: p3.masked,
+        recentContext: p2.masked,
+        correctionHint: buildCorrectionHint(guardCheck.issues),
+      });
+      try {
+        const retryRes = await callChatCompletion({
+          config: cfg,
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT },
+            { role: "user", content: retryMessage },
+          ],
+          temperature: Math.min(cfg.temperature, 0.2),
+          fetchImpl,
+        });
+        totalLatency += retryRes.meta.latencyMs;
+        totalTokens += retryRes.meta.totalTokens;
+        const cand = restorePII(retryRes.content, piiMapping);
+        const check2 = validateRewrite(text, cand);
+        if (check2.ok || check2.issues.length < guardCheck.issues.length) {
+          finalContent = cand;
+          guardCheck = check2;
+        }
+      } catch {
+        // ignore retry error and keep first result
+      }
+    }
+
     if (breaker) breaker.recordSuccess();
     return {
-      content: restorePII(res.content, piiMapping),
+      content: finalContent,
       meta: {
         ...res.meta,
+        latencyMs: totalLatency,
+        totalTokens,
         piiMaskedCount,
+        guardPassed: guardCheck.ok,
+        guardRetried,
+        guardIssues: guardCheck.issues,
       },
     };
   } catch (err) {

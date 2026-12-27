@@ -101,19 +101,26 @@ class EnhancerPipeline:
                 on_llm_start()
             started = time.time()
             try:
-                enhanced_text, meta = self._llm.rewrite_with_meta(
+                ai_text, meta = self._llm.rewrite_with_meta(
                     cleaned,
                     scene_name,
                     tags,
                     style=style,
                     user_profile=active_profile,
                     context=context,
+                    scene_id=scene_id,
                 )
                 latency_sec = time.time() - started
-                engine = "AI 改写"
-                cost_info = f" ({latency_sec:.1f}s)"
-                pii_masked_count = int(meta.get("pii_masked_count", 0))
-                pii_types = list(meta.get("pii_types", []))
+                if not meta.get("guard_passed", True) and "self_answer" in meta.get("guard_issues", []):
+                    fallback_error = "AI 输出触发代答红线拦截，已安全回退本地精简规则"
+                    engine = "本地规则（校验兜底）"
+                    logger.warning(f"[校验兜底] {fallback_error}")
+                else:
+                    enhanced_text = ai_text
+                    engine = "AI 改写"
+                    cost_info = f" ({latency_sec:.1f}s)"
+                    pii_masked_count = int(meta.get("pii_masked_count", 0))
+                    pii_types = list(meta.get("pii_types", []))
             except Exception as exc:
                 fallback_error = str(exc)
                 engine = "本地规则（AI 降级）"

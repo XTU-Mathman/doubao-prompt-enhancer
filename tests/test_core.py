@@ -116,7 +116,9 @@ class TestTemplatesAndLLM(unittest.TestCase):
         self.assertEqual(scene_id, "health_diet")
         self.assertIn("长辈/老人", tags)
         self.assertIn("简短精炼", enhanced)
-        self.assertIn("补充背景：所在城市：长沙；老人有高血糖", enhanced)
+        # v3.6 画像前置门控：饮食问题保留健康背景，过滤无关城市背景
+        self.assertIn("补充背景：老人有高血糖。", enhanced)
+        self.assertNotIn("长沙", enhanced)
 
     def test_llm_rewrite_with_meta_and_breaker(self):
         captured = {}
@@ -365,14 +367,14 @@ class TestWindowsHelpers(unittest.TestCase):
 
 class TestV25PromptAndEval(unittest.TestCase):
     def test_compressed_system_prompt(self):
-        self.assertLessEqual(len(llm_rewriter.SYSTEM_PROMPT), 260)
+        self.assertLessEqual(len(llm_rewriter.SYSTEM_PROMPT), 300)
         self.assertLess(
-            len(llm_rewriter.SYSTEM_PROMPT), len(llm_rewriter.LEGACY_SYSTEM_PROMPT) * 0.5
+            len(llm_rewriter.SYSTEM_PROMPT), len(llm_rewriter.LEGACY_SYSTEM_PROMPT) * 0.55
         )
         # Ensure hard guardrails remain in the compact prompt
-        self.assertIn("绝不输出答案", llm_rewriter.SYSTEM_PROMPT)
-        self.assertIn("编造细节", llm_rewriter.SYSTEM_PROMPT)
-        self.assertIn("无关项严禁带入", llm_rewriter.SYSTEM_PROMPT)
+        self.assertIn("绝对不要回答问题", llm_rewriter.SYSTEM_PROMPT)
+        self.assertIn("不编造", llm_rewriter.SYSTEM_PROMPT)
+        self.assertIn("示例", llm_rewriter.SYSTEM_PROMPT)
 
     def test_punctuation_only_blocked(self):
         ok, _ = templates.should_enhance("   ！？ ")
@@ -417,9 +419,9 @@ class TestV25PromptAndEval(unittest.TestCase):
 
         prof = benchmark.load_profile_cases()
         self.assertTrue(prof.get("profile"))
-        self.assertEqual(len(prof.get("cases", [])), 6)
-        self.assertEqual(sum(1 for c in prof["cases"] if c["relevant"]), 3)
-        self.assertEqual(sum(1 for c in prof["cases"] if not c["relevant"]), 3)
+        self.assertEqual(len(prof.get("cases", [])), 20)
+        self.assertEqual(sum(1 for c in prof["cases"] if c["relevant"]), 10)
+        self.assertEqual(sum(1 for c in prof["cases"] if not c["relevant"]), 10)
 
 
 class TestV33HotkeyAndClipboardEvents(unittest.TestCase):
@@ -678,6 +680,190 @@ class TestV35PrivacyAndArchitecture(unittest.TestCase):
         with open(sync_shared.TARGET_JS_PATH, "r", encoding="utf-8") as f:
             actual = f.read()
         self.assertEqual(actual.replace("\r\n", "\n"), expected.replace("\r\n", "\n"))
+
+
+class TestV36QualityAndGuardrails(unittest.TestCase):
+    def test_output_guard_detects_self_answer_and_dropped_subject(self):
+        import output_guard
+
+        # 真实历史代答样本 prof_rel_03 / prof_rel_02 必须被准确拦截
+        bad_proc = "长沙这边看门诊，医保怎么报？先说结论，带卡去挂号，医生开单后直接刷医保，自付部分当场结。"
+        self.assertTrue(output_guard.is_self_answering("门诊医保报销流程是什么", bad_proc))
+        ok1, issues1 = output_guard.validate_rewrite("门诊医保报销流程是什么", bad_proc)
+        self.assertFalse(ok1)
+        self.assertIn("self_answer", issues1)
+
+        bad_fruit = "长沙这边，老人有高血糖，中秋节买水果该挑啥？别买甜的，就选低糖的，比如柚子、草莓。"
+        self.assertTrue(output_guard.is_self_answering("中秋节给家里老人买什么水果合适", bad_fruit))
+
+        # v3.6 实测新增捕获的“得挑含糖低的 / 像草莓”隐性代答 & “直接写出请假条/祝福语/跟爸说话”角色错位
+        bad_fruit2 = "老人家有高血糖，买水果得挑含糖低的，像草莓、蓝莓、柚子这些比较合适，别买葡萄、香蕉、芒果这些甜的。"
+        self.assertTrue(output_guard.is_self_answering("中秋节给家里老人买什么水果合适", bad_fruit2))
+        self.assertTrue(output_guard.is_self_answering("帮我写一个给领导的病假请假条", "领导，我身体不太舒服，想请个假休息几天，您看行不？"))
+        self.assertTrue(output_guard.is_self_answering("给妈妈过六十大寿的祝福语", "妈，您六十岁了，愿您天天开心，身体倍儿棒！"))
+        self.assertTrue(output_guard.is_self_answering("教我爸微信字体怎么调大", "爸，微信字体怎么一步步调大？"))
+        # v3.6 第二轮实测新增回归：防止“能吃，但…”、“1. 谢谢领导…”、“先别信…”、“材料带齐就行…”漏网
+        self.assertTrue(output_guard.is_self_answering("我妈血糖高能吃西瓜吗", "血糖高能吃西瓜吗？能吃，但一次别超过一小块，想解馋可以换成草莓或蓝莓。"))
+        self.assertTrue(output_guard.is_self_answering("领导微信夸我辛苦了怎么回复得体", "1. 谢谢领导惦记，活儿我一定踏实干好。 2. 您这么一说我心里暖乎乎的。"))
+        self.assertTrue(output_guard.is_self_answering("有人打电话说我中奖了让先交税靠谱吗", "先别信，这十有八九是骗子！记住：别回电话，更别转账。"))
+        self.assertTrue(output_guard.is_self_answering("门诊医保报销流程是什么", "长沙门诊医保报销咋办？材料带齐就行：身份证、医保卡。"))
+        # 合格的写请假条请求不应误拦
+        self.assertFalse(output_guard.is_self_answering("帮我写一个给领导的病假请假条", "请帮我写一份发给领导的病假请假条，附正式版和微信简短版。"))
+
+        # 丢主语检测
+        ok2, issues2 = output_guard.validate_rewrite("我妈血糖高能吃西瓜吗", "血糖高能吃西瓜吗？请先给结论。")
+        self.assertFalse(ok2)
+        self.assertTrue(any(i.startswith("dropped_subject:") for i in issues2))
+
+        # 合格改写必须放行
+        good = "我妈血糖高，能吃西瓜吗？请明确说能不能吃、每次最多吃多少，以及有哪些替代水果。"
+        ok3, issues3 = output_guard.validate_rewrite("我妈血糖高能吃西瓜吗", good)
+        self.assertTrue(ok3, f"合格改写不应被拦截: {issues3}")
+
+        hint = output_guard.build_correction_hint(issues1 + issues2)
+        self.assertIn("请问/请帮我/教我", hint)
+        self.assertIn("母亲/长辈", hint)
+
+    def test_profile_gate_prevents_irrelevant_leakage(self):
+        import profile_gate
+
+        profile = "所在城市：长沙\n家里老人有高血糖\n回答尽量简短大白话"
+
+        # 历史翻车点：普通家常菜红烧肉必须过滤掉长沙和高血糖
+        f_cook, kept_cook, dropped_cook = profile_gate.filter_relevant_profile(
+            profile, "cooking_recipe", "红烧肉怎么做好吃不腻"
+        )
+        self.assertNotIn("高血糖", f_cook)
+        self.assertNotIn("长沙", f_cook)
+        self.assertIn("回答尽量简短大白话", kept_cook)
+        self.assertEqual(len(dropped_cook), 2)
+
+        # 政务办事保留长沙，过滤高血糖
+        f_proc, _, _ = profile_gate.filter_relevant_profile(
+            profile, "process_guide", "异地就医备案在手机上怎么办理"
+        )
+        self.assertIn("长沙", f_proc)
+        self.assertNotIn("高血糖", f_proc)
+
+        # 给老人选水果保留高血糖，过滤长沙
+        f_gift, _, _ = profile_gate.filter_relevant_profile(
+            profile, "shopping_compare", "中秋节给家里老人买什么水果合适"
+        )
+        self.assertIn("高血糖", f_gift)
+        self.assertNotIn("长沙", f_gift)
+
+        # 给孩子买台灯应同时过滤长沙和老人高血糖
+        f_kid, _, _ = profile_gate.filter_relevant_profile(
+            profile, "shopping_compare", "两千元预算给孩子买护眼台灯怎么选"
+        )
+        self.assertNotIn("高血糖", f_kid)
+        self.assertNotIn("长沙", f_kid)
+
+        # 实测回归：补办身份证（含“补”字）绝不能误匹配健康画像
+        f_id, _, _ = profile_gate.filter_relevant_profile(
+            profile, "process_guide", "老人身份证丢了补办需要带什么材料"
+        )
+        self.assertIn("长沙", f_id)
+        self.assertNotIn("高血糖", f_id)
+
+    def test_llm_guard_retry_and_pipeline_fallback(self):
+        from enhancer_pipeline import EnhancerPipeline
+
+        call_bodies = []
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 场景 A：首次代答 -> 自动低温纠偏重试 -> 第二次合格放行
+        replies_retry_ok = iter(
+            [
+                "长沙这边看门诊医保怎么报？带卡去挂号，医生开单后直接刷医保。",
+                "在长沙看门诊，医保报销流程怎么走？请说清能否手机线上办、必备材料和步骤。",
+            ]
+        )
+
+        def fake_retry_ok(req, timeout=None):
+            call_bodies.append(json.loads(req.data.decode("utf-8")))
+            return FakeResp(
+                json.dumps(
+                    {
+                        "choices": [{"message": {"content": next(replies_retry_ok)}}],
+                        "usage": {"total_tokens": 140},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            )
+
+        rw = llm_rewriter.LLMRewriter(
+            {
+                "llm_enabled": True,
+                "api_key": "sk-test",
+                "base_url": "https://api.example.invalid/v1",
+                "model": "demo-model",
+                "temperature": 0.7,
+                "profile_enabled": True,
+                "user_profile": "所在城市：长沙\n家里老人有高血糖",
+            }
+        )
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_retry_ok):
+            out, meta = rw.rewrite_with_meta(
+                "门诊医保报销流程是什么", scene_name="办事流程攻略", scene_id="process_guide"
+            )
+        self.assertEqual(len(call_bodies), 2)
+        self.assertTrue(meta["guard_retried"])
+        self.assertTrue(meta["guard_passed"])
+        self.assertIn("在长沙看门诊", out)
+        # 校验首次请求已注入场景指令并过滤掉无关健康背景
+        first_msg = call_bodies[0]["messages"][1]["content"]
+        self.assertIn("建议侧重:", first_msg)
+        self.assertIn("长沙", first_msg)
+        self.assertNotIn("高血糖", first_msg)
+        # 校验重试请求采用低温且包含纠偏提示
+        self.assertLessEqual(call_bodies[1]["temperature"], 0.2)
+        self.assertIn("纠偏要求:", call_bodies[1]["messages"][1]["content"])
+
+        # 场景 B：连续两次都代答 -> EnhancerPipeline 安全回落到本地精简规则
+        def fake_always_bad(req, timeout=None):
+            return FakeResp(
+                json.dumps(
+                    {
+                        "choices": [{"message": {"content": "带卡去挂号，医生开单后直接刷医保，当场结。"}}],
+                        "usage": {"total_tokens": 100},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            )
+
+        pipe = EnhancerPipeline(
+            {
+                "llm_enabled": True,
+                "api_key": "sk-test",
+                "base_url": "https://api.example.invalid/v1",
+                "model": "demo-model",
+            }
+        )
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_always_bad):
+            res = pipe.process("门诊医保报销流程是什么")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.engine, "本地规则（校验兜底）")
+        self.assertIn("代答红线", res.fallback_error)
+
+    def test_local_template_slimmed_and_wilson_ci(self):
+        from eval import benchmark
+
+        ds = benchmark.load_dataset()
+        locals_res = benchmark.run_local_eval(ds, style="plain")
+        # 瘦身后本地规则均长应显著低于旧版 160 字
+        self.assertLess(locals_res["avg_output_chars"], 110)
+        self.assertEqual(locals_res["std_ok"], locals_res["std_total"])
+
+        low, high = benchmark.wilson_ci(16, 20)
+        self.assertGreater(low, 0.55)
+        self.assertLess(high, 0.95)
 
 
 if __name__ == "__main__":
