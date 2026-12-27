@@ -1,0 +1,67 @@
+{
+  "version": "3.7.0",
+  "slots": {
+    "urgent_head": "我现在比较急，请把立刻要做的放最前面。",
+    "compare_tail": "多选项请用简明对比列出优缺点。",
+    "tone_gentle": "把面子给足、不伤和气。",
+    "tone_default": "像真人发微信一样自然。",
+    "online_yes": "优先说清在哪个微信/支付宝政务小程序办，",
+    "online_no": "先说能不能手机线上办，",
+    "budget_shopping": "看重性价比不想花冤枉钱。",
+    "budget_general": "优先给省钱实惠的做法。"
+  },
+  "scenes": {
+    "health_diet": {
+      "who_template": "给{aud}吃，",
+      "body": "{who}关于「{text}」，请用大白话直接告诉我（仅供参考）：能不能吃、每次最多吃多少、什么搭配要避雷，以及更安全的替代选择。"
+    },
+    "health_report": {
+      "who_template": "这是{aud}的体检情况：",
+      "body": "{who}「{text}」。请用通俗例子讲明白：严不严重、常见原因是什么、需要复查还是挂【什么科】看医生，以及饮食作息最该改哪 2 点。（提示非医疗诊断即可）"
+    },
+    "health_symptom": {
+      "who_template": "{aud}遇到：",
+      "body": "{urgent_head}{who}「{text}」。请按轻重分三档说清（仅供参考）：居家如何安全缓解、什么情况该去医院挂【什么科】、出现哪几种危险信号必须立刻急诊。"
+    },
+    "social_reply": {
+      "who_template": "对方是{aud}，",
+      "body": "{who}遇到「{text}」。{tone_note}别讲道理，直接给 3 条能复制发微信的短回复：温和兜底版、礼貌划边界版、对方追问时的收尾话术。"
+    },
+    "practical_doc": {
+      "who_template": "发给{aud}，",
+      "body": "{who}帮我写「{text}」。直接出 2 份成品：① 正式书面版（姓名/日期用【】留空）；② 微信精简版（三五句话发手机）。"
+    },
+    "blessing_post": {
+      "who_template": "面向{aud}，",
+      "body": "{who}想发「{text}」。直接给 4 条 50 字内不俗气的短文案，涵盖真诚走心、轻松俏皮、大气简短、微幽默，不要解释直接列正文。"
+    },
+    "process_guide": {
+      "who_template": "帮{aud}办：",
+      "body": "{urgent_head}{who}「{text}」。{online_tip}列出必备材料清单、一步步办理流程和最容易白跑的避坑点（各地不同先按通用做法讲）。"
+    },
+    "scam_check": {
+      "who_template": "{aud}碰到：",
+      "body": "{urgent_head}{who}「{text}」。请按防骗视角把关：先判正规还是骗局、拆解常见套路风险，并给 2 条立刻能核验真假的办法与绝对底线。"
+    },
+    "concept_explain": {
+      "who_template": "",
+      "body": "「{text}」没太搞懂，请别照搬百科：先用一句大白话说清它是啥，再拿日常生活打个比方，最后说明跟普通人钱包或生活有什么关系。{compare_tail}"
+    },
+    "shopping_compare": {
+      "who_template": "给{aud}买，",
+      "body": "{who}想搞懂「{text}」。{budget_tip}请只说最关键的 2~3 个硬指标、按入门/主流/一步到位分档推荐，并点出最易踩的 2 个坑。{compare_tail}"
+    },
+    "howto_device": {
+      "who_template": "教{aud}操作：",
+      "body": "{urgent_head}{who}「{text}」。请一步一个动作写清点屏幕哪个位置和图标；若是设备故障，按由简到繁给 3 个常见排查动作。"
+    },
+    "cooking_recipe": {
+      "who_template": "做给{aud}吃，",
+      "body": "{who}想做「{text}」。直接给厨房速查：主料调料精确到几勺/几克、火候和大概几分钟，以及防腥防翻车最关键的 1 个细节。"
+    },
+    "general": {
+      "who_template": "关于{aud}：",
+      "body": "{urgent_head}{who}「{text}」。{budget_tip}请第一句先给结论，再用 1、2、3 分点写清具体做法。{compare_tail}缺前提先按常见情况答，最后可问我 1~2 个补充信息。"
+    }
+  }
+}

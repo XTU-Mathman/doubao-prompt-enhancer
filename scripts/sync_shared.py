@@ -17,6 +17,7 @@ import sys
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES_PATH = os.path.join(PROJECT_ROOT, "shared", "rules.json")
 PROMPTS_PATH = os.path.join(PROJECT_ROOT, "shared", "prompts.json")
+TEMPLATES_PATH = os.path.join(PROJECT_ROOT, "shared", "templates.json")
 TARGET_JS_PATH = os.path.join(PROJECT_ROOT, "extension", "core", "shared_spec.js")
 
 
@@ -25,14 +26,18 @@ def render_shared_js() -> str:
         rules = json.load(f)
     with open(PROMPTS_PATH, "r", encoding="utf-8") as f:
         prompts = json.load(f)
+    with open(TEMPLATES_PATH, "r", encoding="utf-8") as f:
+        templates = json.load(f)
 
     rules_json = json.dumps(rules, ensure_ascii=False, indent=2)
     prompts_json = json.dumps(prompts, ensure_ascii=False, indent=2)
+    templates_json = json.dumps(templates, ensure_ascii=False, indent=2)
     return (
-        "// AUTO-GENERATED from shared/rules.json & shared/prompts.json.\n"
+        "// AUTO-GENERATED from shared/rules.json, shared/prompts.json & shared/templates.json.\n"
         "// Do NOT edit manually; run `python scripts/sync_shared.py` after updating shared/*.json.\n\n"
         f"export const SHARED_RULES = {rules_json};\n\n"
-        f"export const SHARED_PROMPTS = {prompts_json};\n"
+        f"export const SHARED_PROMPTS = {prompts_json};\n\n"
+        f"export const SHARED_TEMPLATES = {templates_json};\n"
     )
 
 

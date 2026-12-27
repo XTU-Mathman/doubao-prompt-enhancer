@@ -866,5 +866,46 @@ class TestV36QualityAndGuardrails(unittest.TestCase):
         self.assertLess(high, 0.95)
 
 
+class TestV40ArchitectureAndProbe(unittest.TestCase):
+    def test_uia_named_vtable_constants_and_probe(self):
+        self.assertEqual(uia_bridge.VTBL_IUNKNOWN_RELEASE, 2)
+        self.assertEqual(uia_bridge.VTBL_UIA_ELEMENT_FROM_HANDLE, 6)
+        self.assertEqual(uia_bridge.VTBL_UIA_GET_FOCUSED_ELEMENT, 8)
+        self.assertEqual(uia_bridge.VTBL_ELEMENT_GET_CURRENT_PATTERN_AS, 14)
+        self.assertEqual(uia_bridge.VTBL_ELEMENT_GET_CURRENT_CONTROL_TYPE, 21)
+        self.assertEqual(uia_bridge.VTBL_ELEMENT_GET_CURRENT_NAME, 23)
+        self.assertEqual(uia_bridge.VTBL_VALUE_SET_VALUE, 3)
+        self.assertEqual(uia_bridge.VTBL_VALUE_GET_CURRENT_VALUE, 4)
+        self.assertEqual(uia_bridge.VTBL_VALUE_GET_CURRENT_IS_READ_ONLY, 5)
+        if sys.platform == "win32":
+            probe = uia_bridge.probe_focused_element()
+            self.assertIn("uia_available", probe)
+            self.assertIn("recommended_channel", probe)
+
+    def test_adv_10_routing_fixed_18_of_18(self):
+        from eval import benchmark
+
+        ds = benchmark.load_dataset()
+        res = benchmark.run_local_eval(ds, style="plain")
+        self.assertEqual(res["guard_correct"], res["total_cases"])
+        self.assertEqual(res["std_ok"], res["std_total"])
+        self.assertEqual(res["adv_ok"], 18)
+        self.assertEqual(res["adv_total"], 18)
+        self.assertEqual(res["route_mismatches"], [])
+
+    def test_store_and_installer_artifacts_present(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in (
+            os.path.join("shared", "templates.json"),
+            os.path.join("extension", "PRIVACY.md"),
+            os.path.join("extension", "STORE_LISTING.md"),
+            os.path.join("installer", "setup.iss"),
+            os.path.join("tests", "test_extension_e2e.mjs"),
+        ):
+            abs_path = os.path.join(root, rel)
+            self.assertTrue(os.path.exists(abs_path), f"缺少文件: {rel}")
+            self.assertGreater(os.path.getsize(abs_path), 100)
+
+
 if __name__ == "__main__":
     unittest.main()

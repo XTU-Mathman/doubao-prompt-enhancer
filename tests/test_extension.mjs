@@ -236,7 +236,7 @@ test("JS 本地引擎与 eval/dataset.json 跨语言一致性回归（58 条边�
   assert.equal(stdTotal, 30);
   assert.equal(stdHit, stdTotal, "标准 30 条场景路由应 100% 与桌面端对齐");
   assert.equal(advTotal, 18);
-  assert.ok(advHit >= 17, `对抗用例命中应 >= 17/18，实际 ${advHit}/${advTotal}`);
+  assert.equal(advHit, advTotal, `对抗用例路由应 18/18 (100%) 命中，实际 ${advHit}/${advTotal}`);
 
   // 验证防重复套娃标记与风格/画像拼接
   const res = buildEnhancedPrompt("我妈血糖高能吃西瓜吗", "detailed", "家里有老人血糖高");

@@ -98,7 +98,7 @@ pythonw main.py
 启动后，Windows 任务栏右下角系统托盘会出现**蓝白圆角星光图标**，右键菜单支持：
 * 查看运行状态
 * 一键 **暂停 / 恢复快捷键**（图标同步切换灰/蓝色）
-* **退出程序**（安全释放全局钩子）
+* **退出程序**（安全注销全局热键）
 
 ### 3. 打包为独立可执行文件（`.exe`）
 
@@ -115,9 +115,9 @@ python -m pip install pyinstaller
 python -m PyInstaller --noconfirm --clean --onefile --noconsole `
   --icon "assets\app.ico" `
   --name "DoubaoPromptEnhancer" `
+  --add-data "shared;shared" `
   --hidden-import "pystray._win32" `
   --hidden-import "PIL._tkinter_finder" `
-  --hidden-import "keyboard._winkeyboard" `
   main.py
 ```
 
@@ -135,9 +135,12 @@ doubao-prompt-enhancer/
 ├── profile_gate.py     # v3.6 结构化画像前置相关性门控（地域/健康/偏好分栏物理过滤防串味）
 ├── pii_guard.py        # v3.5 本地 PII 敏感信息自动脱敏与还原（身份证/银行卡/手机号/邮箱不出本机）
 ├── shared_loader.py    # v3.5 跨端单事实源加载器（兼容源码与 PyInstaller 打包态）
-├── shared/             # v3.5 跨端唯一事实源（Python 桌面端 / MCP / JS 扩展三端共享）
+├── shared/             # v3.5/v3.7 跨端唯一事实源（Python 桌面端 / MCP / JS 扩展三端 100% 共享）
 │   ├── rules.json      # 12 场景关键词权重表、对象规则、代码过滤与边界配置
-│   └── prompts.json    # SYSTEM_PROMPT、3 种风格定义与厂商预设
+│   ├── prompts.json    # 2-shot SYSTEM_PROMPT、12 场景侧重指令、3 种风格与厂商预设
+│   └── templates.json  # v3.7 12 场景精简本地模板骨架与动态槽位（零跨端重复）
+├── installer/
+│   └── setup.iss       # v3.7 Windows Inno Setup 6 安装包脚本（支持桌面图标与自启选项）
 ├── templates.py        # 本地核心引擎：读取 shared/rules.json，执行边界校验、路由与多形态组装
 ├── llm_rewriter.py     # 云端改写引擎：OpenAI 兼容接口 + 熔断器 + token 统计
 ├── config.py           # 配置加载、保存、厂商与风格预设（API Key 自动 DPAPI 加密）
@@ -149,7 +152,7 @@ doubao-prompt-enhancer/
 ├── autostart.py        # v2.2 Windows 开机自启动管理（当前用户注册表 Run 项）
 ├── clipboard_guard.py  # v2.3/v3.3 全格式无损剪贴板快照 + GetClipboardSequenceNumber 事件等待
 ├── hotkey_manager.py   # v3.3 Win32 原生 RegisterHotKey 无钩子全局热键 + SendInput 组合键发送
-├── uia_bridge.py       # v2.3 Windows 原生 UIA 直读直写（含写后读回校验）
+├── uia_bridge.py       # v2.3/v3.7 Windows 原生 UIA 直读直写（具名 vtable 常量 + `--probe` 诊断工具）
 ├── settings_window.py  # 可视化设置中心（双标签页：AI/快捷键/UIA + 背景记忆/风格/自启）
 ├── onboarding_window.py# v3.2 首次启动 3 步新手引导向导（选风格 -> 选免费本地/AI -> 10 秒试改写）
 ├── window_guard.py     # 前台窗口检测与切窗 HWND 防误贴保护
@@ -173,9 +176,10 @@ doubao-prompt-enhancer/
 │   ├── icons/              # 16/32/48/128 PNG 图标
 │   └── README.md           # 1 分钟加载安装与隐私权限说明
 ├── tests/
-│   ├── test_core.py        # 核心模块单元测试（标准库 unittest）
-│   ├── test_mcp_server.py  # v3.0 MCP 协议单测与真实子进程 stdio 端到端测试
-│   └── test_extension.mjs  # v3.1 浏览器扩展核心引擎、DOM 适配与清单自动化测试（node --test）
+│   ├── test_core.py          # 核心模块单元测试（标准库 unittest）
+│   ├── test_mcp_server.py    # v3.0 MCP 协议单测与真实子进程 stdio 端到端测试
+│   ├── test_extension.mjs    # v3.1 浏览器扩展核心引擎、DOM 适配与清单自动化测试（node --test）
+│   └── test_extension_e2e.mjs# v3.7 真实 Chrome/Edge (CDP) Shadow DOM 交互与流式零重排 E2E 测试
 ├── eval/
 │   ├── dataset.json        # 58 条评测集（30 标准 + 18 对抗口语 + 10 边界负样本）
 │   ├── profile_cases.json  # v2.5 6 条背景记忆防串味专项测试集
@@ -240,7 +244,7 @@ doubao-prompt-enhancer/
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **防误触边界校验**（全量 58 条） | **58/58 (100.0%)** | < 1 ms | < 1 ms | - | 0 | ¥0 |
 | **本地路由 · 标准用例**（30 条，v3.6 瘦身版） | **30/30 (100.0%)** | 0.07 ms | 0.05 ms | 95 字 | 0 | ¥0 |
-| **本地路由 · 对抗用例**（18 条） | **17/18 (94.4%)** | - | - | - | 0 | ¥0 |
+| **本地路由 · 对抗用例**（18 条） | **18/18 (100.0%)** | - | - | - | 0 | ¥0 |
 | **云端 AI 改写 v3.6**（`qwen-flash`） | **30/30 (100.0%)** | 609 ms | 738 ms | 55 字 | 284 | ~¥0.10 |
 
 > **质量红线审计（v3.6 2-shot 正向示范 + 后置校验 + 场景化去口癖）**：改写器代答率 **0/30 (0.0%)**（全量 50 条实测输出人工复核同样零代答）｜ 后置校验一次通过 **30/30**（触发低温纠偏重试 0 次）｜ 旧版口癖复读命中 **0/30**。
@@ -346,4 +350,5 @@ python eval/benchmark.py --mode full --limit 30 --ab-prompt --ab-limit 10 `
 * **v3.4（已完成）**：浏览器扩展真站体验与商店合规升级——8 大主流 AI 站点精准选择器与避让适配表（`site_profiles.js`）、可拖拽悬浮胶囊按站点记忆偏移（双击/一键重置）、`ResizeObserver + IntersectionObserver + 滚动容器过滤` 流式零重排优化，以及 `host_permissions` 收敛为内置厂商白名单 + `optional_host_permissions` 单域名按需动态授权。
 * **v3.5（已完成）**：隐私安全与跨端架构收口升级——双端 **本地 PII 敏感信息脱敏与无损还原中间件**（身份证/银行卡/手机号/邮箱永不发往云端与日志）、**非 HTTPS 明文远端地址强拦截与隐私模式透明审计栏**、抽取 `shared/rules.json` + `shared/prompts.json` **跨端单事实源**（`scripts/sync_shared.py --check` 纳入 CI 防漂移），以及拆分无 GUI 依赖的 `enhancer_pipeline.py` 实现主控与核心业务解耦。
 * **v3.6（已完成）**：核心改写效果与评测体系闭环升级——新增双端 **输出后置校验器**（`output_guard.py/.js`，拦截代答/直接写成品/丢主语并低温纠偏重试，全量 50 条实测零代答）、**结构化画像前置相关性门控**（`profile_gate.py/.js`，无关项零串味 **10/10**）、**2-shot 正向示范精简 Prompt + 12 场景侧重指令**（消除口癖复读与粉红大象效应，总 Token **-51.8%**、平均延迟 **609 ms**）、本地兜底模板瘦身（**160 → 95 字**），并将评测扩大至 **20 条随机顺序盲评（AI 4.85/5.0）+ 20 条 E2E 胜率（16胜/0平/4负，均分 4.05→4.80，Wilson 95% CI [58.4%, 91.9%]）** 与负样本逐条归因。
-* **后续规划**：探索跨厂商异构裁判交叉验证（如 DeepSeek 评 Qwen）、扩展真机浏览器自动化 E2E 与作品集演示 GIF / 简历包装。
+* **v3.7（已完成）**：跨端完全单源、真实浏览器 E2E 与商店上架就绪升级——抽取 `shared/templates.json` 实现 12 场景本地模板 **100% 零重复单事实源**；修复 `adv_10` 误判使对抗路由达 **18/18 (100.0%)**；`uia_bridge.py` 全部 COM vtable 槽位具名化并新增 `--probe` 焦点控件诊断工具；新增零依赖 **真实 Chrome/Edge (CDP) E2E 测试**（验证 Shadow DOM、预览气泡、撤回、富文本与流式零重排）；配套 [extension/PRIVACY.md](extension/PRIVACY.md)、[extension/STORE_LISTING.md](extension/STORE_LISTING.md) 与 Inno Setup 安装脚本 [installer/setup.iss](installer/setup.iss)。
+* **后续规划**：探索跨厂商异构裁判交叉验证（如 DeepSeek 评 Qwen）、Cloudflare Worker 免 Key 免费体验网关与真用户小样本迭代记录。

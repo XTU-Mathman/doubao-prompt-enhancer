@@ -45,5 +45,8 @@ jobs:
       - name: Run Chrome/Edge extension unit tests
         run: node --test tests/test_extension.mjs
 
+      - name: Run real-browser extension E2E test (CDP)
+        run: node --test tests/test_extension_e2e.mjs
+
       - name: Run local evaluation benchmark
         run: python eval/benchmark.py --mode local

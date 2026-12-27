@@ -24,8 +24,15 @@ def load_shared_rules() -> Dict[str, Any]:
         return json.load(f)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def load_shared_prompts() -> Dict[str, Any]:
     path = os.path.join(get_shared_dir(), "prompts.json")
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@lru_cache(maxsize=3)
+def load_shared_templates() -> Dict[str, Any]:
+    path = os.path.join(get_shared_dir(), "templates.json")
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
