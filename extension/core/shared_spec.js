@@ -1008,7 +1008,7 @@ export const SHARED_PROMPTS = {
 };
 
 export const SHARED_TEMPLATES = {
-  "version": "3.7.0",
+  "version": "3.7.1",
   "slots": {
     "urgent_head": "我现在比较急，请把立刻要做的放最前面。",
     "compare_tail": "多选项请用简明对比列出优缺点。",

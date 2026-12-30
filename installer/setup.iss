@@ -2,10 +2,10 @@
 ; 用法：
 ;   1. 先运行 .\build.ps1 生成 dist\DoubaoPromptEnhancer.exe
 ;   2. 打开 Inno Setup Compiler 或运行：iscc installer\setup.iss
-;   3. 输出安装包：dist\DoubaoPromptEnhancer-Setup-v3.7.0.exe
+;   3. 输出安装包：dist\DoubaoPromptEnhancer-Setup-v3.7.1.exe
 
 #define MyAppName "Doubao Prompt Enhancer"
-#define MyAppVersion "3.7.0"
+#define MyAppVersion "3.7.1"
 #define MyAppPublisher "XTU-Mathman"
 #define MyAppURL "https://github.com/XTU-Mathman/doubao-prompt-enhancer"
 #define MyAppExeName "DoubaoPromptEnhancer.exe"

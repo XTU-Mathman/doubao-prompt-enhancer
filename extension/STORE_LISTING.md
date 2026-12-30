@@ -33,7 +33,7 @@
 - 小宣传图（可选）：440×280 PNG
 
 ## 5. 发布前自检
-- [x] `manifest.json` 为 Manifest V3 且版本号递增至 `3.7.0`
+- [x] `manifest.json` 为 Manifest V3 且版本号递增至 `3.7.1`
 - [x] 无 `<all_urls>` 或 `https://*/*` 默认 host_permissions
 - [x] `node --test tests/test_extension.mjs` 全部通过
 - [x] `node --test tests/test_extension_e2e.mjs`（真实浏览器 E2E）全部通过
