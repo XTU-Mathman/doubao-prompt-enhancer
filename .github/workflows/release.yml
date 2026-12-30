@@ -13,7 +13,7 @@ env:
   PYTHONIOENCODING: "utf-8"
 
 jobs:
-  build-and-release:
+  verify:
     runs-on: windows-latest
 
     steps:
@@ -31,16 +31,46 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install dependencies and PyInstaller
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+
+      - name: Syntax check (py_compile)
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m py_compile main.py config.py shared_loader.py pii_guard.py output_guard.py profile_gate.py enhancer_pipeline.py autostart.py clipboard_guard.py hotkey_manager.py uia_bridge.py window_guard.py llm_rewriter.py onboarding_window.py settings_window.py history_store.py history_window.py logger.py secret_store.py single_instance.py templates.py ui_feedback.py scripts/generate_icon.py scripts/sync_shared.py eval/benchmark.py mcp_server/__init__.py mcp_server/__main__.py mcp_server/handlers.py mcp_server/server.py tests/test_core.py tests/test_mcp_server.py
+
+      - name: Verify cross-platform shared spec sync
+        run: python scripts/sync_shared.py --check
 
       - name: Run Python unit tests
         run: python -m unittest discover -s tests -v
 
       - name: Run Chrome/Edge extension unit tests
         run: node --test tests/test_extension.mjs
+
+      - name: Run real-browser extension E2E test (CDP)
+        run: node --test tests/test_extension_e2e.mjs
+
+      - name: Run local evaluation benchmark
+        run: python eval/benchmark.py --mode local
+
+  build-and-release:
+    needs: verify
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
 
       - name: Generate icons (if missing)
         run: |

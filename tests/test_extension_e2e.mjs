@@ -1,7 +1,7 @@
 /**
  * 真实浏览器（Chromium / Edge CDP）端到端测试（v3.7）
  *
- * 零外部 npm 依赖：基于 Node.js 24 原生 WebSocket + 本机 Chrome/Edge headless=new。
+ * 零外部 npm 依赖：基于 Node.js 22+ 原生 WebSocket + 本机 Chrome/Edge headless=new。
  * 直接在真实浏览器排版引擎中注入 extension/content/{site_profiles,dom_adapter,content}.js，验证：
  * 1. Shadow DOM 悬浮胶囊精准挂载在主聊天框上方（避开顶部搜索栏）
  * 2. 点击「✨ 一键优化」弹出真实预览气泡（原句/改写对照）
@@ -173,7 +173,10 @@ class CDPClient {
       returnByValue: true,
     });
     if (res.exceptionDetails) {
-      throw new Error(`页面脚本异常: ${res.exceptionDetails.text}`);
+      const detail =
+        (res.exceptionDetails.exception && res.exceptionDetails.exception.description) ||
+        res.exceptionDetails.text;
+      throw new Error(`页面脚本异常: ${detail}`);
     }
     return res.result ? res.result.value : undefined;
   }
@@ -209,6 +212,17 @@ async function waitForDevToolsPort(proc, timeoutMs = 10000) {
 
 async function sleep(ms) {
   await new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForCondition(client, expression, label, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastVal = null;
+  while (Date.now() < deadline) {
+    lastVal = await client.eval(expression);
+    if (lastVal) return lastVal;
+    await sleep(50);
+  }
+  throw new Error(`等待条件超时 (${label}): last=${JSON.stringify(lastVal)}`);
 }
 
 test("真实浏览器 (Chrome/Edge) Shadow DOM 悬浮按钮、预览气泡、撤回与流式零重排 E2E", async (t) => {
@@ -262,7 +276,14 @@ test("真实浏览器 (Chrome/Edge) Shadow DOM 悬浮按钮、预览气泡、撤
     client = new CDPClient(pageTarget.webSocketDebuggerUrl);
     await client.waitOpen();
     await client.send("Runtime.enable");
-    await sleep(150);
+    await client.send("Page.enable");
+
+    // 等待测试页面真正加载解析完成（避免慢速 CI 上 /json/list 提前命中导致 #chat-input 尚未挂载）
+    await waitForCondition(
+      client,
+      `document.readyState === "complete" && Boolean(document.getElementById("chat-input")) && Boolean(document.getElementById("ai-stream"))`,
+      "测试页面 DOM 加载完成"
+    );
 
     // 注入 chrome shim + 真实的 site_profiles.js / dom_adapter.js / content.js
     const siteProfilesJs = fs.readFileSync(path.join(EXT_CONTENT_DIR, "site_profiles.js"), "utf-8");
@@ -273,7 +294,17 @@ test("真实浏览器 (Chrome/Edge) Shadow DOM 悬浮按钮、预览气泡、撤
     await client.eval(siteProfilesJs);
     await client.eval(domAdapterJs);
     await client.eval(contentJs);
-    await sleep(250);
+
+    // 等待 Shadow DOM 浮标完成挂载并显形
+    await waitForCondition(
+      client,
+      `(() => {
+        const host = document.getElementById("dpe-shadow-host");
+        const bar = host && host.shadowRoot && host.shadowRoot.querySelector(".dpe-bar");
+        return Boolean(bar && bar.classList.contains("visible"));
+      })()`,
+      "Shadow DOM 浮标挂载并可见"
+    );
 
     // 1. 验证 Shadow DOM 浮标挂载且位于底部主输入框上方（非顶部搜索栏）
     const mountCheck = await client.eval(`(() => {
@@ -305,7 +336,15 @@ test("真实浏览器 (Chrome/Edge) Shadow DOM 悬浮按钮、预览气泡、撤
       const btn = document.getElementById("dpe-shadow-host").shadowRoot.querySelector(".dpe-btn");
       btn.click();
     })()`);
-    await sleep(250);
+    await waitForCondition(
+      client,
+      `(() => {
+        const host = document.getElementById("dpe-shadow-host");
+        const pv = host && host.shadowRoot && host.shadowRoot.querySelector(".dpe-preview");
+        return Boolean(pv && pv.classList.contains("visible"));
+      })()`,
+      "预览气泡弹出"
+    );
 
     const previewCheck = await client.eval(`(() => {
       const sr = document.getElementById("dpe-shadow-host").shadowRoot;
